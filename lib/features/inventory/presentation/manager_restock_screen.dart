@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import '../../../core/network/api_exception.dart';
+import '../../../core/theme/bakery_widgets.dart';
 import '../data/inventory_admin_service.dart';
 
 String _receiptKey() {
@@ -136,10 +137,10 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text(
-            'Record stock that has physically arrived. A batch and its '
-            'inventory movement are saved together. Production remains unconfirmed.',
+          const BakeryNotice(
+            'Record stock only after it arrives. Production stays unconfirmed.',
           ),
+          const SizedBox(height: 12),
           if (_loading) const LinearProgressIndicator(),
           if (_error != null)
             Text(
@@ -168,6 +169,7 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
                   ? null
                   : (value) => setState(() => _ingredientId = value),
             ),
+          const SizedBox(height: 10),
           TextField(
             controller: _quantity,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -175,23 +177,27 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
               labelText: 'Received quantity (g)',
             ),
           ),
+          const SizedBox(height: 10),
           TextField(
             controller: _cost,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(labelText: 'Batch cost (MYR/kg)'),
           ),
+          const SizedBox(height: 10),
           TextField(
             controller: _received,
             decoration: const InputDecoration(
               labelText: 'Received date (YYYY-MM-DD)',
             ),
           ),
+          const SizedBox(height: 10),
           TextField(
             controller: _expiry,
             decoration: const InputDecoration(
               labelText: 'Expiry date (YYYY-MM-DD)',
             ),
           ),
+          const SizedBox(height: 10),
           TextField(
             controller: _source,
             decoration: const InputDecoration(

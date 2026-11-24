@@ -11,6 +11,10 @@ export class ReportController {
     res.json({ data: await this.service.get(req.query) });
   };
 
+  todayActions: RequestHandler = async (_req, res): Promise<void> => {
+    res.json({ data: await this.service.todayActions() });
+  };
+
   categories: RequestHandler = async (_req, res): Promise<void> => {
     res.json({ data: await this.service.categories() });
   };

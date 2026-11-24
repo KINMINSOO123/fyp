@@ -38,6 +38,7 @@ class SelectedObservationDto(StrictDto):
     bread_category_id: UUID = Field(alias="breadCategoryId")
     sales_date: date = Field(alias="salesDate")
     units_sold: int = Field(alias="unitsSold", strict=True, ge=0)
+    lost_sales: int | None = Field(alias="lostSales", default=None, strict=True, ge=0)
     data_origin: DataOrigin = Field(alias="dataOrigin")
     source_daily_result_id: UUID | None = Field(alias="sourceDailyResultId")
     external_source_reference: str | None = Field(alias="externalSourceReference")
@@ -49,8 +50,9 @@ class SelectedObservationDto(StrictDto):
             if (
                 self.source_daily_result_id is None
                 or self.external_source_reference is not None
+                or self.lost_sales is None
             ):
-                raise ValueError("Simulation history requires a daily result source.")
+                raise ValueError("Simulation history requires a daily result source and known lost sales.")
         elif (
             self.source_daily_result_id is not None
             or not self.external_source_reference
@@ -58,6 +60,11 @@ class SelectedObservationDto(StrictDto):
         ):
             raise ValueError("Actual/imported history requires an external source.")
         return self
+
+    @property
+    def demand_units(self) -> int:
+        # Imported/actual records without observed lost sales are startup proxies.
+        return self.units_sold + (self.lost_sales or 0)
 
 
 class ActiveModelDto(StrictDto):
@@ -106,6 +113,26 @@ class PredictionCategoryInput(StrictDto):
         return self
 
 
+class PreviewStepDto(StrictDto):
+    target_date: date = Field(alias="targetDate")
+    factors: ColdStartFactorsDto
+
+
+class PreviewInput(StrictDto):
+    category: PredictionCategoryInput
+    steps: list[PreviewStepDto] = Field(min_length=7, max_length=7)
+
+    @model_validator(mode="after")
+    def check_steps(self) -> "PreviewInput":
+        from datetime import timedelta
+        if self.steps[0].factors != self.category.factors:
+            raise ValueError("The first preview step must use the request context.")
+        for index, step in enumerate(self.steps):
+            if step.target_date != self.category.target_date + timedelta(days=index):
+                raise ValueError("Preview steps must be seven consecutive dates.")
+        return self
+
+
 class TrainingCandidateInput(StrictDto):
     contract_version: Literal[1] = Field(alias="contractVersion")
     bread_category_id: UUID = Field(alias="breadCategoryId")
@@ -145,7 +172,7 @@ class ArtifactValidationInput(StrictDto):
     contract_version: Literal[1] = Field(alias="contractVersion")
     model_version_id: UUID = Field(alias="modelVersionId")
     bread_category_id: UUID = Field(alias="breadCategoryId")
-    lifecycle_status: Literal["CANDIDATE", "INACTIVE"] = Field(alias="lifecycleStatus")
+    lifecycle_status: Literal["CANDIDATE", "INACTIVE", "ACTIVE"] = Field(alias="lifecycleStatus")
     artifact_key: str = Field(alias="artifactKey", min_length=1)
     artifact_sha256: str = Field(alias="artifactSha256", pattern=r"^[0-9a-f]{64}$")
 
@@ -169,6 +196,7 @@ class TrainingCandidateResponse(StrictDto):
         alias="historicalContextDefaultCount", ge=0
     )
     feature_version: int = Field(alias="featureVersion")
+    target_definition: Literal["DEMAND_SOLD_PLUS_LOST_V2"] = Field(alias="targetDefinition")
     training_fingerprint: str = Field(alias="trainingFingerprint")
     training_origins: dict[DataOrigin, int] = Field(alias="trainingOrigins")
     holdout_origins: dict[DataOrigin, int] = Field(alias="holdoutOrigins")

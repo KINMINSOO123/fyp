@@ -16,6 +16,12 @@ test("T-DP-ADMIN-05 [BR-UAM-02, FR-DP-06, FR-DP-12]: only an authenticated admin
   let listed = false;
   let categoriesRead = false;
   const controller = new ModelManagementController({
+    async activeModelSummary() {
+      return { activeModelCount: 0, usableCategoryIds: [] };
+    },
+    async listBrowseCategories() {
+      return [{ id: "category-id", name: "Wholemeal Bread", displayOrder: 1 }];
+    },
     async listTrainingCategories() {
       categoriesRead = true;
       return [{ id: "category-id", name: "Wholemeal Bread", displayOrder: 1 }];
@@ -71,6 +77,8 @@ test("T-DP-ADMIN-05 [BR-UAM-02, FR-DP-06, FR-DP-12]: only an authenticated admin
     requireRole("SYSTEM_ADMINISTRATOR"), controller.list);
   app.get("/api/admin/models/categories", authenticate,
     requireRole("SYSTEM_ADMINISTRATOR"), controller.categories);
+  app.get("/api/admin/models/active-summary", authenticate,
+    requireRole("SYSTEM_ADMINISTRATOR"), controller.activeSummary);
   app.get("/api/admin/models/:modelVersionId", authenticate,
     requireRole("SYSTEM_ADMINISTRATOR"), controller.detail);
   app.use(errorHandler);
@@ -91,6 +99,15 @@ test("T-DP-ADMIN-05 [BR-UAM-02, FR-DP-06, FR-DP-12]: only an authenticated admin
     });
     assert.equal(allowedList.status, 200);
     assert.equal(listed, true);
+    const deniedSummary = await fetch(`${base}/active-summary`, {
+      headers: { Authorization: "Bearer manager" },
+    });
+    assert.equal(deniedSummary.status, 403);
+    const allowedSummary = await fetch(`${base}/active-summary`, {
+      headers: { Authorization: "Bearer administrator" },
+    });
+    assert.equal(allowedSummary.status, 200);
+    assert.equal((await allowedSummary.json()).data.activeModelCount, 0);
     const deniedCategories = await fetch(`${base}/categories`, {
       headers: { Authorization: "Bearer manager" },
     });

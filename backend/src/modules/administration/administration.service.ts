@@ -1,17 +1,9 @@
 import { AppError } from "../../shared/AppError.js";
 import { isCalendarDate } from "../prediction/history-selection.service.js";
-import { parsePredictionRules } from "../prediction/prediction-context.js";
 import type { AdministrationRepo, AuditFilters, BakeryUpdate } from
   "./administration.repo.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const weekDays = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY",
-  "THURSDAY", "FRIDAY", "SATURDAY"];
-const weather = ["CLEAR", "CLOUDY", "RAIN", "STORM", "OTHER"];
-const ruleKeys = ["baseQuantities", "weekdayFactors", "monsoonMonths",
-  "monsoonFactor", "otherSeasonFactor", "weatherFactors",
-  "weatherFallbackFactor", "holidayFactor", "nonHolidayFactor",
-  "calendarVerifiedThrough", "allowCalendarFallback"];
 type Repo = Pick<AdministrationRepo, "bakery" | "systemSettings" |
   "activeCategoryIds" | "saveBakery" | "saveSystem" | "audit">;
 
@@ -29,12 +21,6 @@ function text(value: unknown, max = 120): string {
     throw new AppError(400, "VALIDATION_ERROR", "A nonblank text value is required.");
   }
   return value.trim();
-}
-function sameKeys(value: unknown, keys: string[]): boolean {
-  return typeof value === "object" && value !== null &&
-    !Array.isArray(value) &&
-    Object.keys(value).length === keys.length &&
-    Object.keys(value).every((key) => keys.includes(key));
 }
 function nextDate(date: string): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000)
@@ -116,27 +102,6 @@ export class AdministrationService {
           value < 0 || value > 100) {
         throw new AppError(400, "VALIDATION_ERROR",
           "Confidence threshold must be from 0 to 100.");
-      }
-    } else if (key === "prediction.context_rules") {
-      if (!sameKeys(value, ruleKeys)) throw new AppError(400,
-        "VALIDATION_ERROR", "Prediction context fields are incomplete.");
-      const rules = value as Record<string, unknown>;
-      if (!sameKeys(rules.weekdayFactors, weekDays) ||
-          !sameKeys(rules.weatherFactors, weather) ||
-          typeof rules.baseQuantities !== "object" ||
-          rules.baseQuantities === null || Array.isArray(rules.baseQuantities) ||
-          Object.keys(rules.baseQuantities).some((id) => !uuid.test(id))) {
-        throw new AppError(400, "VALIDATION_ERROR",
-          "Prediction category/factor keys are invalid.");
-      }
-      try { parsePredictionRules(value); }
-      catch { throw new AppError(400, "VALIDATION_ERROR",
-        "Prediction context values are invalid."); }
-      const active = await (await this.repo()).activeCategoryIds();
-      const bases = rules.baseQuantities as Record<string, unknown>;
-      if (active.some((id) => bases[id] === undefined)) {
-        throw new AppError(400, "VALIDATION_ERROR",
-          "Every active category needs a configured base quantity.");
       }
     } else {
       throw new AppError(400, "SETTING_NOT_EDITABLE",

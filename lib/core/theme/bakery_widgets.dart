@@ -10,12 +10,11 @@ class BakerySectionHeader extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(top: 12, bottom: 6),
     child: Text(
-      title.toUpperCase(),
+      title,
       style: const TextStyle(
         color: BakeryColors.primary,
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-        letterSpacing: 0.4,
+        fontSize: 16,
+        fontWeight: FontWeight.w700,
       ),
     ),
   );
@@ -71,7 +70,7 @@ class BakeryNotice extends StatelessWidget {
             Expanded(
               child: Text(
                 message,
-                style: TextStyle(color: foreground, fontSize: 12, height: 1.4),
+                style: TextStyle(color: foreground, fontSize: 14, height: 1.35),
               ),
             ),
           ],
@@ -97,7 +96,7 @@ class BakeryActionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
     child: InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(16),
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -112,7 +111,11 @@ class BakeryActionCard extends StatelessWidget {
             child: Icon(icon, color: BakeryColors.primary, size: 22),
           ),
           title: Text(title),
-          subtitle: Text(subtitle),
+          subtitle: Text(
+            subtitle,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
           trailing: const Icon(
             Icons.chevron_right,
             color: BakeryColors.primaryLight,
@@ -137,24 +140,77 @@ class BakeryQuickAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
     child: InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(16),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, color: BakeryColors.primary, size: 23),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
+            const SizedBox(height: 8),
+            Text(label, style: Theme.of(context).textTheme.titleMedium),
           ],
         ),
+      ),
+    ),
+  );
+}
+
+class BakeryStatusChip extends StatelessWidget {
+  const BakeryStatusChip(
+    this.label, {
+    this.icon,
+    this.warning = false,
+    super.key,
+  });
+  final String label;
+  final IconData? icon;
+  final bool warning;
+
+  @override
+  Widget build(BuildContext context) => Chip(
+    avatar: icon == null
+        ? null
+        : Icon(
+            icon,
+            size: 16,
+            color: warning ? BakeryColors.error : BakeryColors.primary,
+          ),
+    label: ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.sizeOf(context).width - 100,
+      ),
+      child: Text(label, softWrap: true),
+    ),
+    visualDensity: VisualDensity.compact,
+    backgroundColor: warning
+        ? const Color(0xFFFFECE4)
+        : const Color(0xFFF2EAE1),
+    side: BorderSide.none,
+  );
+}
+
+class BakeryMetric extends StatelessWidget {
+  const BakeryMetric(this.label, this.value, {this.icon, super.key});
+  final String label;
+  final String value;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(minWidth: 112, maxWidth: 180),
+    child: Padding(
+      padding: const EdgeInsets.only(right: 12, bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) Icon(icon, size: 18, color: BakeryColors.primary),
+          Text(value, style: Theme.of(context).textTheme.titleLarge),
+          Text(label, style: Theme.of(context).textTheme.bodyMedium),
+        ],
       ),
     ),
   );

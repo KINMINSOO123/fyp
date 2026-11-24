@@ -5,12 +5,21 @@ import '../../../core/theme/bakery_widgets.dart';
 import '../../profile/domain/user_profile.dart';
 import '../data/prediction_service.dart';
 import '../domain/daily_prediction.dart';
+import 'seven_day_preview_screen.dart';
+
+enum _PredictionFilter { all, model, coldStart, lowConfidence }
 
 class PredictionScreen extends StatefulWidget {
-  const PredictionScreen({required this.role, this.gateway, super.key});
+  const PredictionScreen({
+    required this.role,
+    this.gateway,
+    this.initialDate,
+    super.key,
+  });
 
   final UserRole role;
   final PredictionGateway? gateway;
+  final String? initialDate;
 
   @override
   State<PredictionScreen> createState() => _PredictionScreenState();
@@ -25,16 +34,27 @@ class _PredictionScreenState extends State<PredictionScreen> {
   bool _loading = true;
   bool _generating = false;
   int _loadVersion = 0;
+  final TextEditingController _categorySearch = TextEditingController();
+  _PredictionFilter _filter = _PredictionFilter.all;
+  String? get _todayDate {
+    final tomorrow = DateTime.tryParse(_tomorrowDate ?? '');
+    return tomorrow
+        ?.subtract(const Duration(days: 1))
+        .toIso8601String()
+        .substring(0, 10);
+  }
 
   @override
   void initState() {
     super.initState();
     _gateway = widget.gateway ?? PredictionService();
+    _selectedDate = widget.initialDate;
     _load();
   }
 
   @override
   void dispose() {
+    _categorySearch.dispose();
     if (widget.gateway == null) (_gateway as PredictionService).close();
     super.dispose();
   }
@@ -96,7 +116,7 @@ class _PredictionScreenState extends State<PredictionScreen> {
         _loading ||
         widget.role != UserRole.bakeryManager ||
         _selectedDate == null ||
-        _selectedDate != _tomorrowDate ||
+        (_selectedDate != _tomorrowDate && _selectedDate != _todayDate) ||
         _predictions.isNotEmpty) {
       return;
     }
@@ -105,7 +125,11 @@ class _PredictionScreenState extends State<PredictionScreen> {
       _error = null;
     });
     try {
-      await _gateway.generateNextDay();
+      if (_selectedDate == _todayDate) {
+        await _gateway.generateForDate(_selectedDate!);
+      } else {
+        await _gateway.generateNextDay();
+      }
       if (mounted) await _load();
     } catch (error) {
       if (!mounted) return;
@@ -127,15 +151,34 @@ class _PredictionScreenState extends State<PredictionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final query = _categorySearch.text.trim().toLowerCase();
+    final visiblePredictions = _predictions.where((prediction) {
+      if (!prediction.breadCategoryName.toLowerCase().contains(query)) {
+        return false;
+      }
+      return switch (_filter) {
+        _PredictionFilter.all => true,
+        _PredictionFilter.model => prediction.mode == PredictionMode.model,
+        _PredictionFilter.coldStart =>
+          prediction.mode == PredictionMode.coldStart,
+        _PredictionFilter.lowConfidence => prediction.isLowConfidence,
+      };
+    }).toList();
     final isTomorrow = _selectedDate != null && _selectedDate == _tomorrowDate;
+    final isToday = _selectedDate != null && _selectedDate == _todayDate;
     final canGenerate =
         widget.role == UserRole.bakeryManager &&
-        isTomorrow &&
+        (isTomorrow || isToday) &&
         _predictions.isEmpty &&
         !_generating &&
         !_loading;
     return Scaffold(
-      appBar: AppBar(title: const Text('Demand Prediction')),
+      appBar: AppBar(title: const Text('Demand Prediction'), actions: [
+        if (widget.role == UserRole.bakeryManager)
+          IconButton(tooltip: '7-day preview', icon: const Icon(Icons.bar_chart),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => const SevenDayPreviewScreen()))),
+      ]),
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: _load,
@@ -144,7 +187,11 @@ class _PredictionScreenState extends State<PredictionScreen> {
             padding: const EdgeInsets.all(16),
             children: [
               Text(
-                isTomorrow ? 'Next bakery date' : 'Selected bakery date',
+                isTomorrow
+                    ? 'Next bakery date'
+                    : isToday
+                    ? 'Today · Same-day estimate'
+                    : 'Selected bakery date',
                 style: Theme.of(context).textTheme.labelLarge,
               ),
               Text(
@@ -160,7 +207,7 @@ class _PredictionScreenState extends State<PredictionScreen> {
                 label: const Text('Choose date'),
               ),
               const SizedBox(height: 8),
-              const Text('Saved predictions use the bakery date and context.'),
+              const SizedBox.shrink(),
               if (_error != null) ...[
                 const SizedBox(height: 16),
                 BakeryNotice(_error!, kind: BakeryNoticeKind.error),
@@ -178,12 +225,17 @@ class _PredictionScreenState extends State<PredictionScreen> {
                 const BakeryNotice(
                   'No prediction has been saved for this date.',
                 ),
-                if (widget.role == UserRole.bakeryManager && isTomorrow) ...[
+                if (widget.role == UserRole.bakeryManager &&
+                    (isTomorrow || isToday)) ...[
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: canGenerate ? _generate : null,
                     icon: const Icon(Icons.auto_graph),
-                    label: const Text('Generate Prediction'),
+                    label: Text(
+                      isToday
+                          ? 'Generate Same-day Estimate'
+                          : 'Generate Prediction',
+                    ),
                   ),
                 ],
               ],
@@ -194,7 +246,62 @@ class _PredictionScreenState extends State<PredictionScreen> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
-                for (final prediction in _predictions)
+                TextField(
+                  controller: _categorySearch,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText: 'Search bread category',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _categorySearch.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            onPressed: () {
+                              _categorySearch.clear();
+                              setState(() {});
+                            },
+                            icon: const Icon(Icons.clear),
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final (filter, label) in [
+                      (_PredictionFilter.all, 'All'),
+                      (_PredictionFilter.model, 'Model-based'),
+                      (_PredictionFilter.coldStart, 'Cold start'),
+                      (_PredictionFilter.lowConfidence, 'Low confidence'),
+                    ])
+                      ChoiceChip(
+                        label: Text(label),
+                        selected: _filter == filter,
+                        onSelected: (_) => setState(() => _filter = filter),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '${visiblePredictions.length} of ${_predictions.length} categories',
+                ),
+                if (visiblePredictions.isEmpty) ...[
+                  const SizedBox(height: 8),
+                  const BakeryNotice(
+                    'No bread categories match this search and filter.',
+                  ),
+                  TextButton.icon(
+                    onPressed: () {
+                      _categorySearch.clear();
+                      setState(() => _filter = _PredictionFilter.all);
+                    },
+                    icon: const Icon(Icons.filter_alt_off_outlined),
+                    label: const Text('Clear filters'),
+                  ),
+                ],
+                for (final prediction in visiblePredictions)
                   _PredictionCard(prediction: prediction),
               ],
             ],
@@ -234,25 +341,45 @@ class _PredictionCard extends StatelessWidget {
               prediction.breadCategoryName,
               style: Theme.of(context).textTheme.titleMedium,
             ),
+            if (prediction.isSameDayEstimate)
+              const BakeryStatusChip(
+                'Same-day estimate',
+                icon: Icons.today_outlined,
+              ),
             const SizedBox(height: 8),
-            Text(
+            BakeryMetric(
+              'Predicted sales',
               '${prediction.predictedUnitsSold} units',
-              style: Theme.of(context).textTheme.headlineSmall,
+              icon: Icons.auto_graph,
             ),
             const SizedBox(height: 4),
-            Text(
+            BakeryStatusChip(
               prediction.mode == PredictionMode.model
-                  ? 'Random Forest model'
-                  : 'Cold-start estimate',
+                  ? 'Random Forest'
+                  : 'Cold start',
+              icon: Icons.model_training,
             ),
             Text(
               prediction.mode == PredictionMode.model
-                  ? '${prediction.confidenceLabel}: ${prediction.confidence!.toStringAsFixed(1)}%'
+                  ? 'Tree agreement ${prediction.confidence!.toStringAsFixed(1)}% · ${prediction.confidenceLabel}'
                   : prediction.confidenceLabel,
             ),
             if (factorText != null && factorText.isNotEmpty) ...[
               const SizedBox(height: 8),
-              Text(factorText),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text('Prediction context'),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(factorText),
+                  ),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Tree agreement is not forecast accuracy.'),
+                  ),
+                ],
+              ),
             ],
             if (prediction.usedWeatherFallback ||
                 prediction.usedCalendarFallback) ...[

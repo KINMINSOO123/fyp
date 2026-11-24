@@ -5,6 +5,7 @@ abstract interface class PredictionGateway {
   Future<NextPredictionState> getNextDayState();
   Future<List<DailyPrediction>> getByDate(String date);
   Future<void> generateNextDay();
+  Future<void> generateForDate(String date);
 }
 
 class PredictionService implements PredictionGateway {
@@ -37,6 +38,11 @@ class PredictionService implements PredictionGateway {
   @override
   Future<void> generateNextDay() async {
     await _apiClient.postJson('/api/predictions', <String, dynamic>{});
+  }
+
+  @override
+  Future<void> generateForDate(String date) async {
+    await _apiClient.postJson('/api/predictions', {'targetDate': date});
   }
 
   void close() => _apiClient.close();

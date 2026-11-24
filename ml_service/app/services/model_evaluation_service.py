@@ -1,11 +1,12 @@
 from math import isfinite
+from statistics import fmean
 
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
 
 from app.schemas.prediction import EvaluationInput, SelectedObservationDto
 from app.services.confidence_service import ConfidenceService
-from app.services.dataset_manifest_service import DatasetManifestService
+from app.services.dataset_manifest_service import DatasetManifestService, TARGET_DEFINITION
 from app.services.feature_preparation_service import FEATURE_VERSION, FeaturePreparationService
 from app.services.model_artifact_store import ModelArtifactStore, StoredModel
 from app.services.model_metrics_service import ModelMetricsService
@@ -42,7 +43,9 @@ class ModelEvaluationService:
         candidate = bundles["CANDIDATE_RF"]
         baseline = bundles["BASELINE_LR"]
         if (
-            candidate.training_fingerprint != baseline.training_fingerprint
+            candidate.feature_version != FEATURE_VERSION
+            or baseline.feature_version != FEATURE_VERSION
+            or candidate.training_fingerprint != baseline.training_fingerprint
             or candidate.training_end != baseline.training_end
             or candidate.holdout_start != baseline.holdout_start
         ):
@@ -56,18 +59,19 @@ class ModelEvaluationService:
             raise ValueError("Candidate fitting history no longer matches the retained artifact.")
 
         holdout = [item for item in ordered if item.sales_date >= request.holdout_start]
-        features = [
-            FeaturePreparationService.for_date(
-                item.sales_date,
-                [prior for prior in ordered if prior.sales_date < item.sales_date],
-                item.context_factors,
-            )
-            for item in holdout
-        ]
-        actual = [item.units_sold for item in holdout]
+        actual = [item.demand_units for item in holdout]
         results = []
         for reference in request.models:
             bundle = bundles[reference.role]
+            features = [
+                FeaturePreparationService.for_date(
+                    item.sales_date,
+                    [prior for prior in ordered if prior.sales_date < item.sales_date],
+                    item.context_factors,
+                    bundle.feature_version,
+                )
+                for item in holdout
+            ]
             predicted = self._predict(bundle, features)
             metrics = ModelMetricsService.calculate(actual, predicted)
             results.append({
@@ -139,13 +143,31 @@ class ModelEvaluationService:
         ordered: list[SelectedObservationDto],
         holdout: list[SelectedObservationDto],
     ) -> dict:
+        baseline = [
+            {
+                "salesDate": item.sales_date.isoformat(),
+                "predictedDemand": round_half_away_from_zero(fmean(
+                    prior.demand_units for prior in ordered
+                    if prior.sales_date < item.sales_date
+                )),
+            }
+            for item in holdout
+        ]
+        baseline_metrics = ModelMetricsService.calculate(
+            [item.demand_units for item in holdout],
+            [item["predictedDemand"] for item in baseline],
+        )
         return {
             "breadCategoryId": str(request.bread_category_id),
             "featureVersion": FEATURE_VERSION,
+            "targetDefinition": TARGET_DEFINITION,
             "holdoutStart": request.holdout_start.isoformat(),
             "priorObservationIds": [str(item.id) for item in ordered
                                     if item.sales_date < request.holdout_start],
             "holdoutRows": DatasetManifestService.observations(holdout),
+            "historicalMeanDemandBaseline": baseline,
+            "historicalMeanDemandMae": baseline_metrics.mae,
+            "historicalMeanDemandRmse": baseline_metrics.rmse,
             "featureHistoryFingerprint": DatasetManifestService.fingerprint(
                 request.bread_category_id, ordered
             ),

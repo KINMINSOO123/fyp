@@ -62,6 +62,37 @@ test("T-INV-AUTO-05 [FR-INV-09, FR-INV-10]: confirmation replaces selected plan 
   assert.equal(revised.entries.find((row) => row.breadCategoryId === categoryB)?.recommendedProduction, 6);
 });
 
+test("T-INV-AUTO-08 [FR-INV-09, FR-INV-10]: override and revision replace one commitment without changing stock", async () => {
+  let current = data();
+  const stockBefore = current.batches[0]?.remainingGrams;
+  const service = new RecommendationService({
+    async load() { return current; },
+    async loadByPredictionId() { return current; },
+    async confirm(_actorId, selected) {
+      current = data([{ id: "decision-a", predictionId: predictionA,
+        breadCategoryId: categoryA, finalSelectedQty: selected.finalSelectedQty,
+        recommendedProduction: 6, maxProducible: 10,
+        selectedOption: selected.selectedOption,
+        decisionReason: selected.decisionReason, processed: false }]);
+    },
+  });
+  assert.equal((await service.getPlan(date)).entries.find((row) =>
+    row.breadCategoryId === categoryB)?.maxProducible, 4);
+  const overridden = await service.confirm(actor, { predictionId: predictionA,
+    finalSelectedQty: 8, selectedOption: "MANUAL_OVERRIDE",
+    decisionReason: "Extra demand" });
+  assert.equal(overridden.entries.find((row) => row.breadCategoryId === categoryB)?.maxProducible, 2);
+  assert.equal(current.decisions.length, 1);
+  assert.equal(current.decisions[0]?.finalSelectedQty, 8);
+  const revised = await service.confirm(actor, { predictionId: predictionA,
+    finalSelectedQty: 7, selectedOption: "MANUAL_OVERRIDE",
+    decisionReason: "Revised demand" });
+  assert.equal(revised.entries.find((row) => row.breadCategoryId === categoryB)?.maxProducible, 3);
+  assert.equal(current.decisions.length, 1);
+  assert.equal(current.decisions[0]?.finalSelectedQty, 7);
+  assert.equal(current.batches[0]?.remainingGrams, stockBefore);
+});
+
 test("T-INV-AUTO-06 [FR-INV-09, FR-INV-10]: rejects forged fields and processed revision", async () => {
   let called = false;
   const processed = data([{ id: "decision-a", predictionId: predictionA,

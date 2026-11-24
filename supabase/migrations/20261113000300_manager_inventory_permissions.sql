@@ -1,4 +1,4 @@
-﻿BEGIN;
+BEGIN;
 ALTER TABLE public.inventory_batches
     ADD COLUMN direct_receipt_key uuid UNIQUE;
 COMMIT;

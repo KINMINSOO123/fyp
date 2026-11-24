@@ -5,7 +5,8 @@ import type { RestockRepo } from "./restock.repo.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type DataRepo = Pick<InventoryAdminRepo,
-  "listCategories" | "listIngredients" | "listRecipes" | "listBatches" | "mutate">;
+  "listCategories" | "listIngredients" | "listRecipes" | "listBatches" | "mutate" |
+  "categoryLifecycleStatus" | "deleteUnusedCategory">;
 
 function object(value: unknown, keys: string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
@@ -52,6 +53,12 @@ export class InventoryAdminService {
   async listCategories() { return (await this.repo()).listCategories(); }
   async listIngredients() { return (await this.repo()).listIngredients(); }
   async listRecipes(categoryId: string) { return (await this.repo()).listRecipes(id(categoryId)); }
+  async categoryLifecycleStatus(categoryId: string) {
+    return (await this.repo()).categoryLifecycleStatus(id(categoryId));
+  }
+  async deleteUnusedCategory(actor: string, categoryId: string) {
+    return (await this.repo()).deleteUnusedCategory(actor, id(categoryId));
+  }
   async listBatches(query: unknown) {
     if (!query || typeof query !== "object" || Array.isArray(query) ||
         Object.keys(query).some((key) => !["ingredientId", "page"].includes(key))) {
@@ -67,7 +74,11 @@ export class InventoryAdminService {
   }
 
   async saveCategory(actor: string, input: unknown, categoryId?: string) {
-    const raw = object(input, ["name", "description", "displayOrder", "shelfLifeHours", "sellingPrice", "isActive"]);
+    const categoryFields = ["name", "description", "displayOrder",
+      "shelfLifeHours", "sellingPrice", "isActive"];
+    const raw = object(input, categoryId ? categoryFields :
+      [...categoryFields, "requestId"]);
+    const requestId = categoryId ? null : id(raw.requestId);
     const name = string(raw.name, "Category name");
     if (raw.description !== null && typeof raw.description !== "string") {
       throw new AppError(400, "VALIDATION_ERROR", "Invalid category description.");
@@ -78,7 +89,8 @@ export class InventoryAdminService {
       throw new AppError(400, "VALIDATION_ERROR", "Invalid category order, shelf life or status.");
     }
     return (await this.repo()).mutate(actor, categoryId ? "UPDATE_CATEGORY" : "CREATE_CATEGORY", {
-      ...(categoryId ? { id: id(categoryId) } : {}), name,
+      ...(categoryId ? { id: id(categoryId) } : {}),
+      ...(requestId ? { requestId } : {}), name,
       description: raw.description === null ? null : raw.description.trim() || null,
       displayOrder: raw.displayOrder, shelfLifeHours: raw.shelfLifeHours,
       sellingPrice: money(raw.sellingPrice, "Selling price"), isActive: raw.isActive,

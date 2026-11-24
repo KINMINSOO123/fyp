@@ -2,6 +2,34 @@ import { supabaseAdmin } from "../../config/supabase.js";
 import { AppError } from "../../shared/AppError.js";
 
 export class InventoryAdminRepo {
+  async categoryLifecycleStatus(categoryId: string) {
+    const { data, error } = await supabaseAdmin.rpc("category_lifecycle_status",
+      { p_category_id: categoryId });
+    if (error?.code === "P0002") throw new AppError(404, "CATEGORY_NOT_FOUND", error.message);
+    if (error?.code === "PGRST202") throw new AppError(503, "CATEGORY_LIFECYCLE_NOT_READY",
+      "Apply the category lifecycle migration.");
+    if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("Unable to inspect category dependencies.");
+    }
+    return data as Record<string, number>;
+  }
+
+  async deleteUnusedCategory(actorUserId: string, categoryId: string) {
+    const { data, error } = await supabaseAdmin.rpc("delete_unused_category_with_audit",
+      { p_actor_user_id: actorUserId, p_category_id: categoryId });
+    if (error?.code === "42501") throw new AppError(403, "FORBIDDEN", error.message);
+    if (error?.code === "P0002") throw new AppError(404, "CATEGORY_NOT_FOUND", error.message);
+    if (error?.code === "P0001" || error?.code === "23503") {
+      throw new AppError(409, "CATEGORY_HAS_DEPENDENCIES",
+        "This category has dependent records. Deactivate it to preserve history.");
+    }
+    if (error?.code === "PGRST202") throw new AppError(503, "CATEGORY_LIFECYCLE_NOT_READY",
+      "Apply the category lifecycle migration.");
+    if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("Unable to delete the unused category.");
+    }
+    return data;
+  }
   async listCategories() {
     const { data, error } = await supabaseAdmin.from("bread_categories")
       .select("id, name, description, display_order, shelf_life_hours, selling_price, is_active")
@@ -59,8 +87,13 @@ export class InventoryAdminRepo {
   }
 
   async mutate(actorUserId: string, action: string, payload: Record<string, unknown>) {
-    const { data, error } = await supabaseAdmin.rpc("apply_inventory_admin_change_with_audit", {
-      p_actor_user_id: actorUserId, p_action: action, p_payload: payload,
+    const { requestId, ...categoryPayload } = payload;
+    const { data, error } = await supabaseAdmin.rpc(
+      action === "CREATE_CATEGORY" ? "create_category_with_simulation_base" :
+        "apply_inventory_admin_change_with_audit", {
+      p_actor_user_id: actorUserId, p_action: action,
+      p_payload: action === "CREATE_CATEGORY" ? categoryPayload : payload,
+      ...(action === "CREATE_CATEGORY" ? { p_request_id: requestId ?? null } : {}),
     });
     if (error) {
       if (error.code === "42501") throw new AppError(403, "FORBIDDEN", "Administrator permission is required.");

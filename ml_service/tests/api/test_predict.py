@@ -24,6 +24,7 @@ def observation(index: int, units: int) -> dict:
         "breadCategoryId": CATEGORY,
         "salesDate": (TARGET - timedelta(days=index + 1)).isoformat(),
         "unitsSold": units,
+        "lostSales": 0,
         "dataOrigin": "SIMULATION_GENERATED",
         "sourceDailyResultId": RESULT,
         "externalSourceReference": None,

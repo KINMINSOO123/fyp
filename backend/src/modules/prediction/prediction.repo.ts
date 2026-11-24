@@ -17,6 +17,8 @@ export interface PredictionModelReference {
   modelType: string;
   lifecycleStatus: string;
   artifactKey: string;
+  featureVersion?: number | null;
+  targetDefinition?: string;
 }
 
 export interface PredictionContextData {
@@ -100,12 +102,13 @@ export class PredictionRepo {
 
   async listActiveModels(): Promise<PredictionModelReference[]> {
     const { data, error } = await supabaseAdmin.from("ml_model_versions")
-      .select("id, bread_category_id, model_type, lifecycle_status, artifact_key")
+      .select("id, bread_category_id, model_type, lifecycle_status, artifact_key, feature_version, target_definition")
       .eq("lifecycle_status", "ACTIVE");
     if (error || !data) throw new Error("Unable to load active models.");
     return data.map((row) => ({ id: row.id,
       breadCategoryId: row.bread_category_id, modelType: row.model_type,
-      lifecycleStatus: row.lifecycle_status, artifactKey: row.artifact_key }));
+      lifecycleStatus: row.lifecycle_status, artifactKey: row.artifact_key,
+      featureVersion: row.feature_version, targetDefinition: row.target_definition }));
   }
 
   async getContextData(targetDate: string): Promise<PredictionContextData> {

@@ -14,6 +14,8 @@ export interface DailySalesObservationRow {
   isValidated: boolean;
   sourceDailyResultId: string | null;
   externalSourceReference: string | null;
+  operationalHistoryEligible?: boolean;
+  lostSales?: number | null;
 }
 
 export interface SelectedSalesObservation {
@@ -24,6 +26,8 @@ export interface SelectedSalesObservation {
   dataOrigin: DataOrigin;
   sourceDailyResultId: string | null;
   externalSourceReference: string | null;
+  // Null means lost sales were not observed; imported history uses sold as a proxy.
+  lostSales?: number | null;
   contextFactors?: { weekdayFactor: number; monsoonFactor: number;
     weatherFactor: number; holidayFactor: number } | null;
 }
@@ -100,7 +104,9 @@ export class HistorySelectionService {
         typeof row.id !== "string" || !row.id.trim() ||
         !isCalendarDate(row.salesDate) ||
         !Number.isSafeInteger(row.unitsSold) || row.unitsSold < 0 ||
-        !isOrigin(row.dataOrigin) || !hasValidSource(row)
+        !isOrigin(row.dataOrigin) || !hasValidSource(row) ||
+        (row.lostSales !== undefined && row.lostSales !== null &&
+          (!Number.isSafeInteger(row.lostSales) || row.lostSales < 0))
       ) {
         rejected.push({ id: row.id, reason: "INVALID_OBSERVATION" });
         continue;
@@ -112,9 +118,10 @@ export class HistorySelectionService {
         continue;
       }
 
-      // Synthetic POS sales are retained for reporting, but cannot train or
-      // evaluate a normal model or provide its prediction history.
-      if (row.dataOrigin === "SIMULATION_GENERATED") {
+      // A validated simulation sale enters history only when its linked
+      // completed DailyResult has been verified by the repository.
+      if (row.dataOrigin === "SIMULATION_GENERATED" &&
+          row.operationalHistoryEligible !== true) {
         rejected.push({ id: row.id, reason: "SIMULATION_EXCLUDED" });
         continue;
       }
@@ -135,6 +142,7 @@ export class HistorySelectionService {
         dataOrigin: row.dataOrigin,
         sourceDailyResultId: row.sourceDailyResultId,
         externalSourceReference: row.externalSourceReference,
+        lostSales: row.lostSales ?? null,
       };
       const current = selectedByDate.get(row.salesDate);
       if (

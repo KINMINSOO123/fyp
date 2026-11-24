@@ -19,6 +19,7 @@ Map<String, dynamic> evaluationJson(
   'holdoutEnd': '2026-11-03',
   'holdoutFingerprint': holdout,
   'evaluationLabel': 'SIMULATION_BASED',
+  'targetDefinition': 'DEMAND_SOLD_PLUS_LOST_V2',
   'dataOrigins': ['SIMULATION_GENERATED'],
   'mae': mae,
   'rmse': mae + 1,
@@ -40,6 +41,7 @@ ModelVersionReview model(
   'breadCategoryId': categoryId,
   'breadCategoryName': 'Wholemeal Bread',
   'modelType': type,
+  'targetDefinition': 'DEMAND_SOLD_PLUS_LOST_V2',
   'lifecycleStatus': status,
   'trainingStart': '2026-10-05',
   'trainingEnd': '2026-10-28',
@@ -53,6 +55,9 @@ ModelVersionReview model(
 });
 
 class FakeModelGateway implements ModelManagementGateway {
+  @override
+  Future<ActiveModelSummary> activeSummary() async =>
+      const ActiveModelSummary(0, {});
   FakeModelGateway(this.versions);
   List<ModelVersionReview> versions;
   int trainCalls = 0;
@@ -68,8 +73,16 @@ class FakeModelGateway implements ModelManagementGateway {
     ),
   ];
   @override
+  Future<List<TrainingCategory>> listBrowseCategories() => listCategories();
+  @override
   Future<ModelReviewPage> listModels({
     String? breadCategoryId,
+    String? lifecycleStatus,
+    String? modelType,
+    int? version,
+    String? dateField,
+    String? dateFrom,
+    String? dateTo,
     int page = 1,
   }) async => ModelReviewPage(
     items: versions,
@@ -115,14 +128,17 @@ void main() {
     final fake = FakeModelGateway([]);
     await tester.pumpWidget(MaterialApp(home: ModelListScreen(gateway: fake)));
     await tester.pumpAndSettle();
-    expect(find.text('Train Candidates'), findsOneWidget);
-    await tester.tap(find.text('Train Candidates'));
+    expect(find.text('Train models'), findsOneWidget);
+    await tester.tap(find.text('Train models'));
+    await tester.pumpAndSettle();
+    expect(find.text('Train candidates'), findsOneWidget);
+    await tester.tap(find.text('Train candidates'));
     expect(fake.trainCalls, 0);
-    await tester.tap(find.byType(DropdownButton<String?>));
+    await tester.tap(find.byType(DropdownMenu<String>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Wholemeal Bread').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Train Candidates'));
+    await tester.tap(find.text('Train candidates'));
     await tester.pumpAndSettle();
     expect(find.textContaining('does not activate'), findsOneWidget);
     await tester.tap(find.text('Train').last);
@@ -144,9 +160,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(find.text('Activate Candidate'), 250);
-      expect(find.textContaining('same test set'), findsWidgets);
-      await tester.tap(find.text('Activate Candidate'));
+      await tester.scrollUntilVisible(find.text('Activate candidate'), 250);
+      expect(find.text('Activate candidate'), findsOneWidget);
+      await tester.tap(find.text('Activate candidate'));
       expect(fake.activationCalls, 0);
     },
   );
@@ -165,8 +181,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(fake.activationCalls, 0);
-      await tester.scrollUntilVisible(find.text('Activate Candidate'), 250);
-      await tester.tap(find.text('Activate Candidate'));
+      await tester.scrollUntilVisible(find.text('Activate candidate'), 250);
+      await tester.tap(find.text('Activate candidate'));
       await tester.pumpAndSettle();
       expect(find.text('Activate candidate?'), findsOneWidget);
       expect(fake.activationCalls, 0);

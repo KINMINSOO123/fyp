@@ -10,13 +10,13 @@ const lrId = "00000000-0000-4000-8000-000000000003";
 
 const observations: EvaluationInputDto["observations"] = [
   { id: "row-1", breadCategoryId: category, salesDate: "2026-10-01",
-    unitsSold: 5, dataOrigin: "ACTUAL_TRANSACTION", sourceDailyResultId: null,
+    unitsSold: 5, lostSales: null, dataOrigin: "ACTUAL_TRANSACTION", sourceDailyResultId: null,
     externalSourceReference: "receipt-1" },
   { id: "row-2", breadCategoryId: category, salesDate: "2026-10-02",
-    unitsSold: 0, dataOrigin: "ACTUAL_TRANSACTION", sourceDailyResultId: null,
+    unitsSold: 0, lostSales: null, dataOrigin: "ACTUAL_TRANSACTION", sourceDailyResultId: null,
     externalSourceReference: "receipt-2" },
   { id: "row-3", breadCategoryId: category, salesDate: "2026-10-03",
-    unitsSold: 10, dataOrigin: "SIMULATION_GENERATED", sourceDailyResultId: "result-3",
+    unitsSold: 10, lostSales: 0, dataOrigin: "SIMULATION_GENERATED", sourceDailyResultId: "result-3",
     externalSourceReference: null },
 ];
 
@@ -39,10 +39,17 @@ const response = {
   holdoutEnd: "2026-10-03",
   holdoutManifest: {
     breadCategoryId: category,
-    featureVersion: 1,
+    featureVersion: 2,
+    targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2",
     holdoutStart: request.holdoutStart,
     priorObservationIds: ["row-1"],
     holdoutRows: observations.slice(1).map((row) => ({ ...row, contextFactors: null })),
+    historicalMeanDemandBaseline: [
+      { salesDate: "2026-10-02", predictedDemand: 5 },
+      { salesDate: "2026-10-03", predictedDemand: 3 },
+    ],
+    historicalMeanDemandMae: 6,
+    historicalMeanDemandRmse: Math.sqrt(37),
     featureHistoryFingerprint: "a".repeat(64),
   },
   holdoutFingerprint: "b".repeat(64),

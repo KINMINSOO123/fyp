@@ -8,6 +8,8 @@ const router = Router();
 router.get("/categories", controller.listCategories);
 router.post("/categories", requireRole("SYSTEM_ADMINISTRATOR"), controller.createCategory);
 router.patch("/categories/:categoryId", requireRole("SYSTEM_ADMINISTRATOR"), controller.updateCategory);
+router.get("/categories/:categoryId/lifecycle", requireRole("SYSTEM_ADMINISTRATOR"), controller.categoryLifecycleStatus);
+router.delete("/categories/:categoryId", requireRole("SYSTEM_ADMINISTRATOR"), controller.deleteUnusedCategory);
 router.get("/categories/:categoryId/recipe", controller.listRecipes);
 router.put("/categories/:categoryId/recipe", requireRole("SYSTEM_ADMINISTRATOR"), controller.replaceRecipe);
 router.get("/ingredients", controller.listIngredients);

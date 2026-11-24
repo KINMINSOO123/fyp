@@ -7,6 +7,18 @@ export const DATA_USAGE = "ADAPTED_DEMO";
 export const TIMELINE_TYPE = "DUMMY_CONSECUTIVE_DATES";
 export const FIRST_DATE = "2026-10-10";
 export const LAST_DATE = "2026-11-08";
+export interface ReviewedDataset {
+  firstDate: string;
+  lastDate: string;
+  csvSha256: string;
+}
+export const RECENT_DATASET: ReviewedDataset = {
+  firstDate: FIRST_DATE, lastDate: LAST_DATE, csvSha256: DATASET_CSV_SHA256,
+};
+export const MAY_DATASET: ReviewedDataset = {
+  firstDate: "2026-05-02", lastDate: "2026-05-31",
+  csvSha256: "b0f4786840c1e27dd35f5cbc6031d858faf22123a5df4649a3429119d441c355",
+};
 
 export const SOURCE_PRODUCTS: Readonly<Record<string, string>> = {
   "Butter Sugar Bun": "CROISSANT",
@@ -135,10 +147,10 @@ function sourceIsValid(row: CsvRecord): boolean {
     `${SOURCE_REFERENCE_PREFIX}af5eede55b6eb2ef:${row.original_sales_date}:${row.source_product}`;
 }
 
-function validationReason(row: CsvRecord): string | null {
+function validationReason(row: CsvRecord, dataset: ReviewedDataset): string | null {
   if (Object.values(row).some((value) => value === "")) return "MISSING_REQUIRED_FIELD";
-  if (!isCalendarDate(row.sales_date) || row.sales_date < FIRST_DATE ||
-      row.sales_date > LAST_DATE || !isCalendarDate(row.original_sales_date) ||
+  if (!isCalendarDate(row.sales_date) || row.sales_date < dataset.firstDate ||
+      row.sales_date > dataset.lastDate || !isCalendarDate(row.original_sales_date) ||
       !isCalendarDate(row.previous_demo_sales_date)) return "INVALID_DATE";
   if (validInteger(row.units_sold) === null) return "INVALID_UNITS_SOLD";
   if (!Object.hasOwn(SOURCE_PRODUCTS, row.bread_category) ||
@@ -167,16 +179,17 @@ function asHistory(row: ExistingSale): DailySalesObservationRow {
 }
 
 export function buildImportPlan(csvText: string, categories: ImportCategory[],
-  existing: ExistingSale[], targetDate: string): ImportPlan {
-  if (!isCalendarDate(targetDate) || targetDate <= LAST_DATE) {
-    throw new Error("The bakery date must be after 2026-11-08.");
+  existing: ExistingSale[], targetDate: string,
+  dataset: ReviewedDataset = RECENT_DATASET): ImportPlan {
+  if (!isCalendarDate(targetDate) || targetDate <= dataset.lastDate) {
+    throw new Error(`The bakery date must be after ${dataset.lastDate}.`);
   }
   const parsed = parseCsv(csvText);
   if (parsed.length === 0 || parsed[0]?.join("\u0000") !== columns.join("\u0000")) {
     throw new Error("The CSV header does not match the reviewed package.");
   }
   const issues: string[] = [];
-  const expectedDays = new Set(daysInclusive(FIRST_DATE, LAST_DATE));
+  const expectedDays = new Set(daysInclusive(dataset.firstDate, dataset.lastDate));
   if (parsed.length - 1 !== 240) issues.push(`Expected 240 CSV rows; found ${parsed.length - 1}.`);
   const names = Object.keys(SOURCE_PRODUCTS);
   const byName = new Map<string, ImportCategory[]>();
@@ -235,7 +248,7 @@ export function buildImportPlan(csvText: string, categories: ImportCategory[],
       summary.lastDate = summary.lastDate === null || row.sales_date > summary.lastDate
         ? row.sales_date : summary.lastDate;
     }
-    const reason = validationReason(row);
+    const reason = validationReason(row, dataset);
     const category = summary?.id ? categories.find((item) => item.id === summary.id) : null;
     const dateKey = `${row.bread_category}:${row.sales_date}`;
     if (reason || !category || !category.isActive || seenDate.has(dateKey) ||
@@ -275,7 +288,7 @@ export function buildImportPlan(csvText: string, categories: ImportCategory[],
         source_daily_result_id: null,
         external_source_reference: row.external_source_reference,
         is_validated: true,
-        validation_notes: `${DATA_USAGE}; ${TIMELINE_TYPE}; original_sales_date=${row.original_sales_date}; source_product=${row.source_product}; csv_sha256=${DATASET_CSV_SHA256}` });
+        validation_notes: `${DATA_USAGE}; ${TIMELINE_TYPE}; original_sales_date=${row.original_sales_date}; source_product=${row.source_product}; csv_sha256=${dataset.csvSha256}` });
     }
   }
   const previousDemoRows = existing.filter((row) =>
@@ -309,9 +322,9 @@ export function buildImportPlan(csvText: string, categories: ImportCategory[],
     summary.identicalExisting = identicalExisting.filter((row) => row.category === name).length;
     summary.rejected = rejected.filter((row) => row.category === name).length;
     summary.conflicts = conflicts.filter((row) => row.category === name).length;
-    if (summary.packageRows !== 30 || summary.firstDate !== FIRST_DATE ||
-        summary.lastDate !== LAST_DATE) {
-      issues.push(`${name}: expected 30 rows from ${FIRST_DATE} through ${LAST_DATE}.`);
+    if (summary.packageRows !== 30 || summary.firstDate !== dataset.firstDate ||
+        summary.lastDate !== dataset.lastDate) {
+      issues.push(`${name}: expected 30 rows from ${dataset.firstDate} through ${dataset.lastDate}.`);
     }
     const selectedDays = new Set(parsed.slice(1).filter((cells) =>
       cells.length === columns.length && cells[1] === name).map((cells) => cells[0]));
@@ -320,7 +333,7 @@ export function buildImportPlan(csvText: string, categories: ImportCategory[],
     }
   }
   return {
-    dataset: { csvSha256: DATASET_CSV_SHA256, dataUsage: DATA_USAGE,
+    dataset: { csvSha256: dataset.csvSha256, dataUsage: DATA_USAGE,
       timelineType: TIMELINE_TYPE },
     categories: [...summaries.values()], accepted, identicalExisting,
     rejected, conflicts, previousDemoRows, issues,

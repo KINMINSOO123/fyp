@@ -11,6 +11,7 @@ from app.schemas.prediction import (
     EvaluationResponse,
     ModelPredictionResponse,
     PredictionCategoryInput,
+    PreviewInput,
     TrainingCandidateInput,
     TrainingCandidateResponse,
 )
@@ -71,6 +72,16 @@ def predict(
     if result["predictionMode"] == "MODEL":
         return ModelPredictionResponse.model_validate(result)
     return ColdStartPredictionResponse.model_validate(result)
+
+
+@router.post("/preview")
+def preview(request: PreviewInput, _: None = Depends(require_internal_token),
+            service: PredictionService = Depends(get_prediction_service)) -> list[dict]:
+    try:
+        return service.preview(request)
+    except ModelInferenceNotReady as error:
+        raise HTTPException(status_code=503,
+                            detail={"code": "MODEL_INFERENCE_NOT_READY"}) from error
 
 
 @router.post("/train", response_model=TrainingCandidateResponse)

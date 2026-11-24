@@ -92,6 +92,11 @@ class FakePredictionGateway implements PredictionGateway {
   Future<void> generateNextDay() async {
     generations++;
   }
+
+  @override
+  Future<void> generateForDate(String targetDate) async {
+    generations++;
+  }
 }
 
 class FakeRecommendationGateway implements RecommendationGateway {
@@ -176,6 +181,78 @@ class FakeRestockGateway implements RestockGateway {
 }
 
 void main() {
+  testWidgets(
+    'planning filters do not change saved progress or gram precision',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      final json = planJson();
+      final rows = json['entries'] as List<Map<String, dynamic>>;
+      rows.add({
+        ...rows.first,
+        'breadCategoryName': 'Coconut Bun',
+        'predictionId': '00000000-0000-4000-8000-000000000002',
+        'state': 'CONFIRMED',
+        'finalSelectedQty': 4,
+        'ingredientRequirements': [
+          {
+            'ingredientName': 'Flour',
+            'gramsPerUnit': 2052,
+            'recommendedGrams': 8208,
+          },
+        ],
+      });
+      final fake = FakeRecommendationGateway(RecommendationPlan.fromJson(json));
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: ProductionPlanningScreen(
+            gateway: fake,
+            predictionGateway: FakePredictionGateway(),
+            restockGateway: FakeRestockGateway(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('1 of 2 categories confirmed'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'COCONUT');
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('1 of 2 categories'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('1 of 2 categories'), findsOneWidget);
+      await tester.tap(find.text('Unconfirmed'));
+      await tester.pumpAndSettle();
+      expect(find.text('0 of 2 categories'), findsOneWidget);
+      await tester.tap(find.text('Confirmed').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Coconut Bun'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Planning details'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Planning details'));
+      await tester.pumpAndSettle();
+      expect(find.text('Flour: 2,052 g/unit'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(fake.confirmations, 0);
+    },
+  );
+
   test(
     'T-INV-UI-01 [FR-INV-07]: shortage plan keeps recommendation unavailable',
     () {
@@ -203,17 +280,59 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.text('Confirming a plan does not deduct inventory.'),
+        find.byTooltip('Confirming a plan does not deduct inventory.'),
         findsOneWidget,
       );
-      expect(find.text('Recommended: 6 units'), findsOneWidget);
+      expect(find.text('Current recommendation'), findsOneWidget);
+      expect(
+        tester.widget<Card>(
+          find.ancestor(
+            of: find.text('Wholemeal Bread'),
+            matching: find.byType(Card),
+          ).first,
+        ).color,
+        Colors.white,
+      );
+      await tester.scrollUntilVisible(find.text('Planning details'), 220,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('Planning details'));
+      await tester.pumpAndSettle();
+      expect(find.text('Maximum with available ingredients: 10 units'),
+          findsOneWidget);
+      expect(
+        find.byTooltip(
+          'Confirmed quantities and earlier recommendations reserve shared stock for planning. Confirmation does not deduct stock.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Planning details'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Confirm Production'), 220,
+          scrollable: find.byType(Scrollable).first);
       await tester.tap(find.text('Confirm Production').first);
       await tester.pumpAndSettle();
       expect(fake.confirmations, 0);
       await tester.tap(find.byKey(const Key('save-production-decision')));
       await tester.pumpAndSettle();
       expect(fake.confirmations, 1);
-      expect(find.text('Confirmed: 6 units'), findsOneWidget);
+      expect(fake.requestedDates.length, greaterThan(1));
+      expect(find.text('1 of 1 categories confirmed'), findsOneWidget);
+      expect(find.text('Confirmed decision'), findsOneWidget);
+      expect(
+        tester.widget<Card>(
+          find.ancestor(
+            of: find.text('Wholemeal Bread'),
+            matching: find.byType(Card),
+          ).first,
+        ).color,
+        Colors.white,
+      );
+      await tester.scrollUntilVisible(find.text('Planning details'), 220,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('Planning details'));
+      await tester.pumpAndSettle();
+      expect(find.text('Maximum when confirmed: 10 units'),
+          findsOneWidget);
     },
   );
 
@@ -249,15 +368,21 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('200.000 g short'), findsOneWidget);
+      expect(
+        find.textContaining('Confirmed commitments exceed valid stock'),
+        findsOneWidget,
+      );
       expect(find.text('Confirm Production'), findsNothing);
+      await tester.tap(find.textContaining('ingredient(s) need more stock'));
+      await tester.pumpAndSettle();
+      expect(find.text('200 g additional'), findsOneWidget);
       expect(find.text('Restock'), findsOneWidget);
       await tester.tap(find.text('Restock'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Record mock batch'));
       await tester.pumpAndSettle();
       expect(fake.requestedDates.length, greaterThan(1));
-      expect(find.text('Recommended: 6 units'), findsOneWidget);
+      expect(find.text('Current recommendation'), findsOneWidget);
       expect(fake.confirmations, 0);
       expect(restock.submissions, 0);
     },
@@ -286,7 +411,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Selected production date: $date'), findsOneWidget);
+      expect(find.text(date), findsOneWidget);
       await tester.tap(find.text('Change'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('6').last);
@@ -306,7 +431,7 @@ void main() {
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();
       expect(plans.requestedDates, contains('2026-11-07'));
-      expect(find.text('Status: PROCESSED'), findsOneWidget);
+      expect(find.text('Production completed'), findsOneWidget);
       expect(find.textContaining('read-only'), findsOneWidget);
       expect(find.text('Revise Decision'), findsNothing);
       expect(find.text('Confirm Production'), findsNothing);

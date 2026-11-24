@@ -18,7 +18,7 @@ function rate(value: number | null): Array<string | number> {
 
 function csv(report: Report): Buffer {
   const headings = ["date", "bread_category_id", "bread_category_name",
-    "data_origin", "predicted_units_sold", "produced", "units_sold",
+    "data_origin", "simulation_method", "forecast_horizon", "predicted_units_sold", "produced", "units_sold",
     "lost_sales", "estimated_demand", "sales_prediction_error",
     "leftover", "donated", "wasted", "remaining_unallocated",
     "leftover_rate_pct", "leftover_rate_status",
@@ -32,6 +32,7 @@ function csv(report: Report): Buffer {
   for (const row of report.rows) {
     lines.push([
       row.date, row.breadCategoryId, row.breadCategoryName, row.dataOrigin,
+      row.simulationMethod, row.forecastHorizon,
       row.predictedUnitsSold, row.produced, row.unitsSold, row.lostSales,
       row.estimatedDemand, row.salesPredictionError, row.leftover,
       row.donated, row.wasted, row.remainingUnallocated,
@@ -41,6 +42,13 @@ function csv(report: Report): Buffer {
       row.evaluationUnitsSold, row.evaluationDataOrigin,
       row.evaluationPredictionError,
     ].map((value) => csvCell(value)).join(","));
+  }
+  if (report.disposalByReason.length) {
+    lines.push("");
+    lines.push("disposal_reason,disposed_units");
+    for (const item of report.disposalByReason) {
+      lines.push([csvCell(item.label), csvCell(item.quantity)].join(","));
+    }
   }
   return Buffer.from(`\uFEFF${lines.join("\r\n")}\r\n`, "utf8");
 }
@@ -66,7 +74,7 @@ function pdfRow(row: ReportRow, y: number): string {
     "    Comparable observation: Not Available" :
     `    Comparable ${row.evaluationDataOrigin}: ${row.evaluationUnitsSold} sold, error ${row.evaluationPredictionError}`;
   return pdfLine(line1, 36, y) + pdfLine(line2, 36, y - 12) +
-    pdfLine(line3, 36, y - 24);
+    pdfLine(`${row.forecastHorizon} | ${row.simulationMethod} | ${line3.trim()}`, 36, y - 24);
 }
 
 // Small dependency-free, paginated PDF. Every figure comes from the same
@@ -103,6 +111,13 @@ function pdf(report: Report): Buffer {
     y -= 16;
   }
   y -= 15;
+  if (report.disposalByReason.length) {
+    content += pdfLine("Disposal by reason (bread units)", 36, y); y -= 14;
+    for (const item of report.disposalByReason) {
+      content += pdfLine(`${item.label}: ${item.quantity}`, 48, y); y -= 12;
+    }
+    y -= 10;
+  }
   if (!report.rows.length) content += pdfLine("No completed results for these filters.", 36, y);
   for (const row of report.rows) {
     if (y < 75) {

@@ -97,12 +97,12 @@ test("T-DP-GEN-01 [FR-DP-05, FR-DP-07, FR-DP-08, NFR-ACC-08]: saves model and co
           lowConfidence: true, confidenceLabel: "Low Confidence",
           reason: "MODEL_READY" };
       }
-      assert.equal(input.configuredBaseQuantity, 10);
+      assert.equal(input.configuredBaseQuantity, 20);
       return { breadCategoryId: second, targetDate: date,
         predictionMode: "COLD_START", predictedUnitsSold: 15,
         modelVersionId: null, confidence: null,
         lowConfidence: true, confidenceLabel: "Low-confidence heuristic estimate",
-        reason: "INSUFFICIENT_HISTORY", baseDemand: 10,
+        reason: "INSUFFICIENT_HISTORY", baseDemand: 20,
         baseSource: "CONFIGURED_BASE" };
     },
   };
@@ -128,6 +128,9 @@ test("T-DP-GEN-02 [FR-DP-05, NFR-REL-01]: duplicate and invalid requests stop be
     (error: unknown) => error instanceof AppError &&
       error.code === "PREDICTION_ALREADY_EXISTS");
   await assert.rejects(service.generate(actor, { targetDate: "2026-11-06" }),
+    (error: unknown) => error instanceof AppError &&
+      error.code === "INVALID_PREDICTION_DATE");
+  await assert.rejects(service.generate(actor, { targetDate: "2026-11-03" }),
     (error: unknown) => error instanceof AppError &&
       error.code === "INVALID_PREDICTION_DATE");
   await assert.rejects(service.generate(actor, { role: "BAKERY_MANAGER" }),
@@ -241,7 +244,7 @@ test("T-DP-GEN-05 [FR-DP-08, NFR-REL-01]: one failed category prevents every pre
   assert.equal(saved, false);
 });
 
-test("T-DP-GEN-06 [FR-DP-07]: absent history needs that category's configured base", async () => {
+test("T-DP-GEN-06 [FR-DP-07]: absent history uses backend fallback 20", async () => {
   const data = repo();
   data.getContextData = async () => ({
     confidenceThreshold: 75,
@@ -251,12 +254,20 @@ test("T-DP-GEN-06 [FR-DP-07]: absent history needs that category's configured ba
     calendarEvents: [{ id: "00000000-0000-4000-8000-000000000006",
       eventType: "PUBLIC_HOLIDAY" as const }],
   });
+  let fallback = -1;
   const service = new PredictionOrchestrationService(data, history(), {
-    async predictCategory() { throw new Error("Must not run."); },
+    async predictCategory(input) {
+      if (input.breadCategoryId === second) fallback = input.configuredBaseQuantity ?? -1;
+      return { breadCategoryId: input.breadCategoryId, targetDate: input.targetDate,
+        predictionMode: "COLD_START" as const, predictedUnitsSold: 20,
+        modelVersionId: null, confidence: null, lowConfidence: true,
+        confidenceLabel: "Low-confidence heuristic estimate",
+        reason: "NO_ACTIVE_MODEL" as const, baseDemand: 20,
+        baseSource: "CONFIGURED_BASE" as const };
+    },
   }, () => new Date("2026-11-04T03:00:00Z"), undefined, coveredHoliday);
-  await assert.rejects(service.generate(actor, {}),
-    (error: unknown) => error instanceof AppError &&
-      error.code === "PREDICTION_CONFIG_INCOMPLETE");
+  await service.generate(actor, {});
+  assert.equal(fallback, 20);
 });
 
 test("T-DP-GEN-08 [FR-DP-05, FR-DP-08]: next-day read uses bakery timezone", async () => {
@@ -271,4 +282,49 @@ test("T-DP-GEN-08 [FR-DP-05, FR-DP-08]: next-day read uses bakery timezone", asy
   const state = await service.getNextDayState();
   assert.equal(state.targetDate, "2026-11-06");
   assert.equal(requested, "2026-11-06");
+});
+
+test("same-day estimate uses prior history and current-weather provenance", async () => {
+  const today = "2026-11-04";
+  const data = repo();
+  data.getContextData = async () => ({ confidenceThreshold: 75,
+    rules: { ...rules, baseQuantities: { [first]: 10, [second]: 10 } },
+    weather: null, calendarEvents: [] });
+  data.listActiveModels = async () => [];
+  let saved: PredictionToSave[] = [];
+  data.saveBatch = async (_actor, targetDate, items) => {
+    assert.equal(targetDate, today);
+    saved = items;
+    return items.map((item, index) => ({
+      id: `00000000-0000-4000-8000-${(index + 7).toString().padStart(12, "0")}`,
+      breadCategoryId: item.breadCategoryId }));
+  };
+  const service = new PredictionOrchestrationService(data, {
+    async loadSelected(_categoryId, targetDate) {
+      assert.equal(targetDate, today);
+      return { observations: [], distinctDayCount: 0, rejected: [] };
+    },
+  }, { async predictCategory(input) {
+    return { breadCategoryId: input.breadCategoryId, targetDate: today,
+      predictionMode: "COLD_START" as const, predictedUnitsSold: 10,
+      modelVersionId: null, confidence: null, lowConfidence: true,
+      confidenceLabel: "Low-confidence heuristic estimate",
+      reason: "NO_ACTIVE_MODEL" as const, baseDemand: 10,
+      baseSource: "CONFIGURED_BASE" as const };
+  } }, () => new Date("2026-11-04T03:00:00Z"), {
+    async cacheNextDay() { throw new Error("No next-day forecast for today."); },
+  }, { async ensure(_actor, targetDate) { return { date: targetDate,
+    stateCode: "KUL", isHoliday: false, sourceUrl: "https://example.org",
+    holidays: [] }; } }, { async get() { return {
+    provider: "OPENWEATHER_CURRENT" as const, condition: "RAIN" as const,
+    providerTimestamp: "2026-11-04T02:55:00Z",
+    fetchedAt: "2026-11-04T03:00:00Z",
+    location: { latitude: 3.2, longitude: 101.7 },
+    requestedLocation: { latitude: 3.2, longitude: 101.7 },
+  }; } });
+  await service.generate(actor, { targetDate: today });
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0]?.contextSnapshot.forecastHorizon, "SAME_DAY");
+  assert.equal(saved[0]?.contextSnapshot.weatherSource, "CURRENT_WEATHER");
+  assert.equal(saved[0]?.weatherRecordId, null);
 });

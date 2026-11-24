@@ -13,17 +13,26 @@ test("T-LEFT-AUTO-05 [FR-LDW-03, FR-LDW-07]: manager allocates; administrator ma
   let donations = 0;
   let charityCreates = 0;
   let reads = 0;
+  const notificationKeys: string[] = [];
   const leftovers = new LeftoverManagementController({
-    async list() { reads++; return { date: "2026-11-09", items: [] }; },
+    async list() { reads++; return { date: "2026-11-09",
+      bakeryToday: "2026-11-09",
+      nextBoundaryAt: "2026-11-09T16:00:00Z", items: [] }; },
     async recommendation() { return { dailyResultId: "result-id",
       remainingUnallocated: 0, activeCharities: [],
       recommendation: "NO_LEFTOVER", automaticAllocation: false }; },
     async listCharities() { return []; },
-    async donate() { donations++; return {}; },
+    async donate() { donations++; return {
+      allocationId: "10000000-0000-4000-8000-000000000003",
+      status: "COMPLETED",
+    }; },
     async recordWaste() { return {}; },
+    async listWaste() { return []; },
     async advanceDonation() { return {}; },
     async listDonations() { return { date: "2026-11-09", page: 1,
       pageSize: 50, total: 0, items: [] }; },
+  }, {
+    async publish(event) { notificationKeys.push(event.eventKey); },
   });
   const charities = new CharityPartnerController({
     async list() { return []; },
@@ -61,6 +70,8 @@ test("T-LEFT-AUTO-05 [FR-LDW-03, FR-LDW-07]: manager allocates; administrator ma
     }
     assert.equal(reads, 2);
     assert.equal(donations, 1);
+    assert.deepEqual(notificationKeys,
+      ["donation-status:10000000-0000-4000-8000-000000000003:COMPLETED"]);
     assert.equal(charityCreates, 1);
   } finally {
     await new Promise<void>((resolve, reject) =>

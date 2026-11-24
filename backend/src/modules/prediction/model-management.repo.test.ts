@@ -20,6 +20,13 @@ test("T-DP-ADMIN-16 [FR-DP-11, FR-DP-12, NFR-SEC-02]: review query returns lates
     training_origin_counts: { SIMULATION_GENERATED: 24 },
     holdout_origin_counts: { SIMULATION_GENERATED: 6 },
     historical_context_default_count: 0,
+    model_origin: "STANDARD",
+    historical_source_reference: null,
+    historical_planning_date: null,
+    historical_selected_from_date: null,
+    historical_selection_reason: null,
+    historical_comparable_active_mae: null,
+    historical_holdout_fingerprint: null,
     artifact_key: "models/private.joblib",
     artifact_sha256: "a".repeat(64),
     model_evaluations: [{
@@ -44,7 +51,11 @@ test("T-DP-ADMIN-16 [FR-DP-11, FR-DP-12, NFR-SEC-02]: review query returns lates
   };
   try {
     const repo = new ModelManagementRepo();
-    const page = await repo.listModelReviews(row.bread_category_id, 0, 20);
+    const page = await repo.listModelReviews({
+      categoryId: row.bread_category_id, status: null, modelType: null,
+      version: null,
+      registeredFromUtc: null, registeredUntilUtc: null,
+    }, 0, 20);
     assert.equal(page.total, 1);
     assert.equal(page.items[0]?.latestEvaluation?.rSquared, -0.2);
     assert.equal(page.items[0]?.latestEvaluation?.mape, null);
@@ -52,10 +63,26 @@ test("T-DP-ADMIN-16 [FR-DP-11, FR-DP-12, NFR-SEC-02]: review query returns lates
       "SIMULATION_BASED");
     assert.equal("artifactKey" in page.items[0]!, false);
     assert.equal("artifactSha256" in page.items[0]!, false);
-    assert.equal(urls[0]?.searchParams.get("model_evaluations.limit"), "1");
+    assert.equal(urls[0]?.searchParams.get("order"), "created_at.desc,id.desc");
     assert.equal(urls[0]?.searchParams.get("bread_category_id"),
       `eq.${row.bread_category_id}`);
     assert(!urls[0]?.searchParams.get("select")?.includes("artifact_key"));
+    await repo.listModelReviews({
+      categoryId: row.bread_category_id, status: "CANDIDATE",
+      modelType: "RANDOM_FOREST", version: 2,
+      registeredFromUtc: "2026-06-01T00:00:00.000Z",
+      registeredUntilUtc: "2026-06-08T00:00:00.000Z",
+    }, 20, 20);
+    const filtered = urls.find((url) => url.searchParams.get(
+      "created_at") === "gte.2026-06-01T00:00:00.000Z");
+    assert(filtered);
+    assert(!filtered.searchParams.get("select")?.includes("synthetic_experiment_models"));
+    assert.equal(filtered.searchParams.get("lifecycle_status"), "eq.CANDIDATE");
+    assert.equal(filtered.searchParams.get("model_type"), "eq.RANDOM_FOREST");
+    assert.equal(filtered.searchParams.get("version"), "eq.2");
+    assert.equal(filtered.searchParams.getAll("created_at")[1],
+      "lt.2026-06-08T00:00:00.000Z");
+    assert.equal(filtered.searchParams.get("offset"), "20");
     const detail = await repo.findModelReviewById(row.id);
     assert.equal(detail?.latestEvaluation?.id,
       "00000000-0000-4000-8000-000000000007");

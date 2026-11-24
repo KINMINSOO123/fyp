@@ -91,9 +91,7 @@ class _CharityPartnersScreenState extends State<CharityPartnersScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
-            const Text(
-              'Administrators manage partners. Deactivation keeps donation history.',
-            ),
+            const Text('Donation partners'),
             if (_loading) const LinearProgressIndicator(),
             if (_error != null)
               Text(
@@ -108,6 +106,11 @@ class _CharityPartnersScreenState extends State<CharityPartnersScreen> {
             for (final partner in _partners)
               Card(
                 child: ListTile(
+                  leading: Icon(
+                    partner.isActive
+                        ? Icons.volunteer_activism_outlined
+                        : Icons.pause_circle_outline,
+                  ),
                   title: Text(partner.name),
                   subtitle: Text(
                     '${partner.isActive ? 'ACTIVE' : 'INACTIVE'}${partner.contactInfo == null ? '' : '\n${partner.contactInfo}'}',

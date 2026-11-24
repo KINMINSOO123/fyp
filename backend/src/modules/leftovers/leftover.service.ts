@@ -1,11 +1,13 @@
 import { AppError } from "../../shared/AppError.js";
+import { bakeryDate, nextBakeryBoundary } from "../../shared/bakery-date.js";
 import { isCalendarDate } from "../prediction/history-selection.service.js";
 import type { LeftoverRepo } from "./leftover.repo.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type DataRepo = Pick<LeftoverRepo,
   "getBakeryTimezone" | "list" | "find" | "listCharities" |
-  "allocate" | "advanceStatus" | "saveCharity" | "listDonations">;
+  "allocate" | "advanceStatus" | "saveCharity" | "listDonations"> &
+  Partial<Pick<LeftoverRepo, "listWaste">>;
 
 function id(value: unknown): string {
   if (typeof value !== "string" || !uuid.test(value)) {
@@ -27,14 +29,6 @@ function object(value: unknown, keys: string[]): Record<string, unknown> {
   }
   return value as Record<string, unknown>;
 }
-function bakeryDate(now: Date, timezone: string): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(now);
-  const get = (type: string) => parts.find((part) => part.type === type)?.value;
-  return `${get("year")}-${get("month")}-${get("day")}`;
-}
-
 export class LeftoverManagementService {
   constructor(private readonly providedRepo?: DataRepo,
     private readonly now: () => Date = () => new Date()) {}
@@ -47,13 +41,28 @@ export class LeftoverManagementService {
   async list(rawQuery: unknown) {
     const query = object(rawQuery, ["date", "breadCategoryId"]);
     const repo = await this.repo();
-    const today = bakeryDate(this.now(), await repo.getBakeryTimezone());
+    const timezone = await repo.getBakeryTimezone();
+    const now = this.now();
+    const today = bakeryDate(now, timezone);
     const date = query.date === undefined ? today : query.date;
     if (typeof date !== "string" || !isCalendarDate(date)) {
       throw new AppError(400, "VALIDATION_ERROR", "A valid date is required.");
     }
     const categoryId = query.breadCategoryId === undefined ? null : id(query.breadCategoryId);
-    return { date, items: await repo.list(date, categoryId) };
+    return { date, bakeryToday: today,
+      nextBoundaryAt: nextBakeryBoundary(now, timezone),
+      items: await repo.list(date, categoryId) };
+  }
+
+  async listWaste(rawQuery: unknown) {
+    const query = object(rawQuery, ["date"]);
+    if (typeof query.date !== "string" || !isCalendarDate(query.date)) {
+      throw new AppError(400, "VALIDATION_ERROR", "A valid date is required.");
+    }
+    const repo = await this.repo();
+    if (!repo.listWaste) throw new AppError(503, "WASTE_HISTORY_UNAVAILABLE",
+      "Disposal history is unavailable.");
+    return repo.listWaste(query.date);
   }
 
   async recommendation(resultId: string) {
@@ -71,10 +80,10 @@ export class LeftoverManagementService {
   }
 
   async donate(actorId: string, raw: unknown) {
-    const input = object(raw, ["dailyResultId", "quantity", "charityPartnerId",
+    const input = object(raw, ["requestId", "dailyResultId", "quantity", "charityPartnerId",
       "notes", "confirm"]);
     if (Object.keys(input).some((key) =>
-      !["dailyResultId", "quantity", "charityPartnerId", "notes", "confirm"].includes(key)) ||
+      !["requestId", "dailyResultId", "quantity", "charityPartnerId", "notes", "confirm"].includes(key)) ||
         input.confirm !== true || !Number.isSafeInteger(input.quantity) ||
         (input.quantity as number) <= 0 ||
         (input.notes !== undefined && input.notes !== null &&
@@ -82,8 +91,12 @@ export class LeftoverManagementService {
       throw new AppError(400, "VALIDATION_ERROR",
         "Confirm a positive donation quantity and valid details.");
     }
-    return (await this.repo()).allocate(actorId, {
-      action: "DONATE", dailyResultId: id(input.dailyResultId),
+    const repo = await this.repo();
+    const resultId = id(input.dailyResultId);
+    await this.requireCurrentAllocationDay(repo, resultId);
+    return repo.allocate(actorId, {
+      requestId: id(input.requestId),
+      action: "DONATE", dailyResultId: resultId,
       quantity: input.quantity as number,
       charityPartnerId: id(input.charityPartnerId),
       disposalReason: null,
@@ -92,19 +105,39 @@ export class LeftoverManagementService {
   }
 
   async recordWaste(actorId: string, raw: unknown) {
-    const input = object(raw, ["dailyResultId", "quantity", "disposalReason", "confirm"]);
+    const input = object(raw, ["requestId", "dailyResultId", "quantity", "disposalReason", "notes", "confirm"]);
     if (input.confirm !== true || !Number.isSafeInteger(input.quantity) ||
         (input.quantity as number) <= 0) {
       throw new AppError(400, "VALIDATION_ERROR",
         "Confirm a positive waste quantity.");
     }
-    return (await this.repo()).allocate(actorId, {
-      action: "WASTE", dailyResultId: id(input.dailyResultId),
+    const reason = input.disposalReason;
+    if (!(["OVERPRODUCTION", "EXPIRED", "QUALITY_ISSUE", "DAMAGED", "OTHER"] as unknown[]).includes(reason) ||
+        (input.notes !== undefined && input.notes !== null &&
+          (typeof input.notes !== "string" || input.notes.length > 500))) {
+      throw new AppError(400, "VALIDATION_ERROR", "Choose a disposal reason and use at most 500 note characters.");
+    }
+    const repo = await this.repo();
+    const resultId = id(input.dailyResultId);
+    await this.requireCurrentAllocationDay(repo, resultId);
+    return repo.allocate(actorId, {
+      requestId: id(input.requestId),
+      action: "WASTE", dailyResultId: resultId,
       quantity: input.quantity as number,
       charityPartnerId: null,
-      disposalReason: text(input.disposalReason, "Disposal reason", 500),
-      notes: null,
+      disposalReason: reason as string,
+      notes: typeof input.notes === "string" ? input.notes.trim() || null : null,
     });
+  }
+
+  private async requireCurrentAllocationDay(repo: DataRepo, resultId: string) {
+    const [result, timezone] = await Promise.all([
+      repo.find(resultId), repo.getBakeryTimezone(),
+    ]);
+    if (result.date !== bakeryDate(this.now(), timezone)) {
+      throw new AppError(409, "ALLOCATION_DAY_CLOSED",
+        "Bread can only be allocated on its bakery-local result date.");
+    }
   }
 
   async advanceDonation(actorId: string, donationId: string, raw: unknown) {

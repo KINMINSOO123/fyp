@@ -12,9 +12,10 @@ function sha256(value: Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-// The reviewed package has two ordinary ZIP entries with local sizes and raw
-// DEFLATE. Reject other ZIP variants rather than silently reading the wrong CSV.
-export function readReviewedPackage(zipPath: string): string {
+// Read only ordinary, bounded ZIP entries with local sizes and raw DEFLATE.
+// The caller pins the exact entry names and content hashes.
+export function readPinnedZipEntries(zipPath: string,
+  expectedNames: readonly string[]): Map<string, Buffer> {
   const zip = readFileSync(zipPath);
   if (zip.length > 2_000_000) throw new Error("The ZIP is unexpectedly large.");
   const entries = new Map<string, Buffer>();
@@ -35,7 +36,7 @@ export function readReviewedPackage(zipPath: string): string {
       throw new Error("Unsupported or damaged ZIP entry.");
     }
     const name = zip.subarray(offset + 30, nameEnd).toString("utf8");
-    if (name !== DATASET_CSV_NAME && name !== "README.md" || entries.has(name)) {
+    if (!expectedNames.includes(name) || entries.has(name)) {
       throw new Error("The ZIP contains an unexpected or duplicate entry.");
     }
     const compressed = zip.subarray(dataStart, dataEnd);
@@ -48,7 +49,16 @@ export function readReviewedPackage(zipPath: string): string {
     entries.set(name, content);
     offset = dataEnd;
   }
-  if (entries.size !== 2 ||
+  if (entries.size !== expectedNames.length || offset === 0) {
+    throw new Error("The ZIP does not contain exactly the expected entries.");
+  }
+  return entries;
+}
+
+// The earlier reviewed package has an embedded adaptation statement.
+export function readReviewedPackage(zipPath: string): string {
+  const entries = readPinnedZipEntries(zipPath, [DATASET_CSV_NAME, "README.md"]);
+  if (
       sha256(entries.get("README.md")!) !== DATASET_README_SHA256 ||
       sha256(entries.get(DATASET_CSV_NAME)!) !== DATASET_CSV_SHA256) {
     throw new Error("This is not the reviewed recent dummy sales package.");

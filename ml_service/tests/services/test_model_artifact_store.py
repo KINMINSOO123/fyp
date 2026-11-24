@@ -34,6 +34,7 @@ def test_t_dp_artifact_01_accepts_only_fitted_rf_inside_artifact_root(tmp_path: 
         feature_names=FEATURE_NAMES, training_end=date(2026, 10, 31),
         holdout_start=date(2026, 11, 1),
         training_fingerprint="a" * 64, estimator=fitted,
+        target_definition="DEMAND_SOLD_PLUS_LOST_V2",
     )
     saved = store.save_candidate(candidate)
     assert len(saved.sha256_hex) == 64
@@ -53,4 +54,5 @@ def test_t_dp_artifact_01_accepts_only_fitted_rf_inside_artifact_root(tmp_path: 
             holdout_start=date(2026, 11, 1),
             training_fingerprint="a" * 64,
             estimator=RandomForestRegressor(n_estimators=2),
+            target_definition="DEMAND_SOLD_PLUS_LOST_V2",
         ))

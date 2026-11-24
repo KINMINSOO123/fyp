@@ -63,7 +63,13 @@ void main() {
       ]);
       await tester.pumpAndSettle();
       expect(find.text('Pandan Bun'), findsOneWidget);
-      expect(find.text('Not in existing inventory'), findsOneWidget);
+      expect(find.text('Draft suggestions (1)'), findsOneWidget);
+      expect(find.text('1 new'), findsOneWidget);
+      expect(find.text('Pandan paste'), findsNothing);
+      await tester.tap(find.text('Recipe - 1 ingredient'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pandan paste'), findsOneWidget);
+      expect(find.text('New'), findsOneWidget);
       expect(gateway.calls, 1);
     },
   );

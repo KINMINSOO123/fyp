@@ -3,8 +3,6 @@ import 'calendar_screen.dart';
 
 import '../../../core/network/api_exception.dart';
 import '../data/administration_service.dart';
-import 'prediction_rules_form.dart';
-import 'simulation_configuration_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({this.gateway, super.key});
@@ -21,13 +19,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _closes = TextEditingController();
   final _timezone = TextEditingController();
   final _threshold = TextEditingController();
-  Map<String, dynamic>? _contextRules;
   bool _loading = true;
   bool _saving = false;
   String? _error;
   String? _updatedAt;
   Map<String, dynamic>? _serviceStatus;
-  List<Map<String, dynamic>> _activeCategories = const [];
 
   @override
   void initState() {
@@ -83,20 +79,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _updatedAt = bakery['updatedAt']?.toString();
         _threshold.text =
             byKey['prediction.low_confidence_threshold']?.toString() ?? '';
-        final rules = byKey['prediction.context_rules'];
-        _contextRules = rules is Map<String, dynamic> ? rules : null;
       });
       try {
         final status = await _gateway.serviceStatus();
         if (mounted) setState(() => _serviceStatus = status);
       } catch (_) {
         if (mounted) setState(() => _serviceStatus = null);
-      }
-      try {
-        final categories = await _gateway.activeCategories();
-        if (mounted) setState(() => _activeCategories = categories);
-      } catch (_) {
-        if (mounted) setState(() => _activeCategories = const []);
       }
     } catch (error) {
       if (mounted) setState(() => _error = _message(error));
@@ -144,10 +132,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     }
     await _gateway.saveSetting('prediction.low_confidence_threshold', value);
-  });
-
-  Future<void> _saveContext(Map<String, dynamic> value) => _save(() async {
-    await _gateway.saveSetting('prediction.context_rules', value);
   });
 
   Widget _field(
@@ -233,45 +217,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           FilledButton(
             onPressed: _saving || _loading ? null : _saveThreshold,
             child: const Text('Save confidence threshold'),
-          ),
-          const Divider(height: 36),
-          Text(
-            'Prediction context factors',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const Text(
-            'Demand adjustments are stored with the bakery prediction rules. '
-            'Weather and calendar fallbacks are labelled in saved predictions.',
-          ),
-          const SizedBox(height: 12),
-          if (_contextRules == null)
-            const Text('Prediction rules are unavailable.')
-          else
-            PredictionRulesForm(
-              rules: _contextRules!,
-              activeCategories: _activeCategories,
-              busy: _saving || _loading,
-              onSave: _saveContext,
-            ),
-          const Divider(height: 36),
-          Text(
-            'POS simulation demand',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const Text(
-            'Configure independent category baselines and demo '
-            'scenario adjustments. These settings do not use ML predictions.',
-          ),
-          OutlinedButton.icon(
-            onPressed: _loading || _saving
-                ? null
-                : () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const SimulationConfigurationScreen(),
-                    ),
-                  ),
-            icon: const Icon(Icons.tune),
-            label: const Text('Open simulation demand settings'),
           ),
           const Divider(height: 36),
           Text('Service status', style: Theme.of(context).textTheme.titleLarge),

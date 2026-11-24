@@ -1,40 +1,66 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/theme/bakery_widgets.dart';
 import '../../profile/domain/user_profile.dart';
 import '../data/leftover_service.dart';
 import '../domain/leftover_models.dart';
 
+enum _LeftoverFilter { all, toAllocate, donated, discarded }
+
 class LeftoverManagementScreen extends StatefulWidget {
-  const LeftoverManagementScreen({required this.role, this.gateway, super.key});
+  const LeftoverManagementScreen({required this.role, this.gateway,
+    this.initialDate, this.initialCategoryName, super.key});
   final UserRole role;
   final LeftoverGateway? gateway;
+  final String? initialDate;
+  final String? initialCategoryName;
 
   @override
   State<LeftoverManagementScreen> createState() =>
       _LeftoverManagementScreenState();
 }
 
-class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
+class _LeftoverManagementScreenState extends State<LeftoverManagementScreen>
+    with WidgetsBindingObserver {
   late final LeftoverGateway _gateway;
   LeftoverDay? _day;
   List<DonationRow> _donations = [];
+  List<WasteRow> _waste = [];
   String? _error;
   bool _loading = true;
   bool _busy = false;
+  final _search = TextEditingController();
+  _LeftoverFilter _filter = _LeftoverFilter.all;
+  bool _filterChosen = false;
+  int _loadVersion = 0;
+  Timer? _rolloverTimer;
   bool get _manager => widget.role == UserRole.bakeryManager;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _gateway = widget.gateway ?? LeftoverService();
-    _load();
+    _search.text = widget.initialCategoryName ?? '';
+    _load(widget.initialDate);
   }
 
   @override
   void dispose() {
+    ++_loadVersion;
+    _rolloverTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _search.dispose();
     if (widget.gateway == null) (_gateway as LeftoverService).close();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _load(_day?.date);
   }
 
   String _message(Object error) {
@@ -44,6 +70,8 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
   }
 
   Future<void> _load([String? date]) async {
+    final version = ++_loadVersion;
+    _rolloverTimer?.cancel();
     setState(() {
       _loading = true;
       _error = null;
@@ -53,15 +81,35 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
       final donations = _manager
           ? await _gateway.donations(day.date)
           : <DonationRow>[];
-      if (!mounted) return;
+      final waste = _manager ? await _gateway.waste(day.date) : <WasteRow>[];
+      if (!mounted || version != _loadVersion) return;
+      final boundary = day.nextBoundaryAt;
+      if (boundary != null) {
+        final wait = boundary.difference(DateTime.now().toUtc()) +
+            const Duration(seconds: 2);
+        _rolloverTimer = Timer(wait.isNegative ? Duration.zero : wait,
+            () => _load(_day?.date));
+      }
       setState(() {
+        if (!_filterChosen || day.date != _day?.date) {
+          _filter = day.allocationOpen && day.items.any(
+            (item) => item.remainingUnallocated > 0)
+              ? _LeftoverFilter.toAllocate
+              : _LeftoverFilter.all;
+          _filterChosen = false;
+        }
         _day = day;
         _donations = donations;
+        _waste = waste;
       });
     } catch (error) {
-      if (mounted) setState(() => _error = _message(error));
+      if (mounted && version == _loadVersion) {
+        setState(() => _error = _message(error));
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && version == _loadVersion) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -82,8 +130,11 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
   }
 
   Future<void> _allocate(LeftoverRow row, {required bool donation}) async {
-    if (!_manager || _busy || row.remainingUnallocated == 0) return;
-    var submitted = false;
+    if (!_manager || _busy || _day?.allocationOpen != true ||
+        row.remainingUnallocated == 0) {
+      return;
+    }
+    setState(() => _busy = true);
     try {
       final charities = donation
           ? await _gateway.activeCharities()
@@ -96,43 +147,37 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
         );
         return;
       }
-      final request = await showDialog<_AllocationRequest>(
+      final saved = await showDialog<bool>(
         context: context,
         builder: (_) => _AllocationDialog(
           row: row,
           donation: donation,
           charities: charities,
+          submit: (request) async {
+            if (donation) {
+              await _gateway.donate(
+                row.dailyResultId,
+                request.quantity,
+                request.charityId!,
+                request.detail.isEmpty ? null : request.detail,
+              );
+            } else {
+              await _gateway.recordWaste(
+                row.dailyResultId,
+                request.quantity,
+                request.detail,
+                request.notes,
+              );
+            }
+          },
         ),
       );
-      if (request == null || !mounted) return;
-      setState(() {
-        _busy = true;
-        _error = null;
-      });
-      submitted = true;
-      if (donation) {
-        await _gateway.donate(
-          row.dailyResultId,
-          request.quantity,
-          request.charityId!,
-          request.detail.isEmpty ? null : request.detail,
-        );
-      } else {
-        await _gateway.recordWaste(
-          row.dailyResultId,
-          request.quantity,
-          request.detail,
-        );
-      }
+      if (saved != true || !mounted) return;
+      setState(() => _error = null);
       if (mounted) await _load(_day?.date);
     } catch (error) {
-      if (mounted && submitted) await _load(_day?.date);
       if (mounted) {
-        setState(
-          () => _error = submitted
-              ? '${_message(error)} Review the current balance before submitting again.'
-              : _message(error),
-        );
+        setState(() => _error = _message(error));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -141,18 +186,14 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
 
   Future<void> _advance(DonationRow donation) async {
     if (!_manager || _busy) return;
-    final next = switch (donation.status) {
-      'PENDING' => 'COLLECTED',
-      'COLLECTED' => 'COMPLETED',
-      _ => null,
-    };
-    if (next == null) return;
+    if (donation.status != 'PENDING' && donation.status != 'COLLECTED') return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Update donation status?'),
+        title: const Text('Confirm handover?'),
         content: Text(
-          'Mark ${donation.quantity} units for ${donation.charityPartnerName} as $next? This does not allocate them a second time.',
+          'Confirm that these bread units have been handed over to the selected charity. '
+          '${donation.quantity} units for ${donation.charityPartnerName}. This does not allocate them again.',
         ),
         actions: [
           TextButton(
@@ -161,7 +202,7 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Confirm'),
+            child: const Text('Confirm handover'),
           ),
         ],
       ),
@@ -172,7 +213,7 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
       _error = null;
     });
     try {
-      await _gateway.advanceDonation(donation.id, next);
+      await _gateway.advanceDonation(donation.id, 'COMPLETED');
       if (mounted) await _load(_day?.date);
     } catch (error) {
       if (mounted) await _load(_day?.date);
@@ -187,9 +228,45 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
     }
   }
 
+  Widget _metric(String label, int value) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text('$value', style: Theme.of(context).textTheme.titleMedium),
+      Text(label, style: Theme.of(context).textTheme.bodySmall),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final day = _day;
+    final rows = [...?day?.items]
+      ..sort((a, b) {
+        final priority =
+            (b.remainingUnallocated > 0 ? 1 : 0) -
+            (a.remainingUnallocated > 0 ? 1 : 0);
+        return priority != 0
+            ? priority
+            : a.breadCategoryName.compareTo(b.breadCategoryName);
+      });
+    final query = _search.text.trim().toLowerCase();
+    final visible = rows
+        .where(
+          (row) =>
+              row.breadCategoryName.toLowerCase().contains(query) &&
+              switch (_filter) {
+                _LeftoverFilter.all => true,
+                _LeftoverFilter.toAllocate => row.remainingUnallocated > 0,
+                _LeftoverFilter.donated => row.donated > 0,
+                _LeftoverFilter.discarded => row.wasted > 0,
+              },
+        )
+        .toList();
+    final unallocated = rows.fold<int>(
+      0,
+      (sum, row) => sum + row.remainingUnallocated,
+    );
+    final donated = rows.fold<int>(0, (sum, row) => sum + row.donated);
+    final discarded = rows.fold<int>(0, (sum, row) => sum + row.wasted);
     return Scaffold(
       appBar: AppBar(title: const Text('Leftovers and Donations')),
       body: SafeArea(
@@ -197,7 +274,12 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
           onRefresh: () => _load(day?.date),
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              16,
+              16,
+              24 + MediaQuery.viewPaddingOf(context).bottom,
+            ),
             children: [
               Row(
                 children: [
@@ -213,83 +295,244 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
                   ),
                 ],
               ),
-              const Text(
-                'Simulated sales · unallocated bread is not automatically waste.',
+              const BakeryStatusChip(
+                'Simulated sales',
+                icon: Icons.science_outlined,
               ),
-              if (_loading || _busy) const LinearProgressIndicator(),
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+              const SizedBox(height: 12),
+              if (day != null) ...[
+                if (!day.allocationOpen &&
+                    day.items.any((item) => item.remainingUnallocated > 0)) ...[
+                  const BakeryNotice(
+                    'Historical unallocated balance. Bread is no longer available; no disposal is assumed without a recorded disposal.',
+                    kind: BakeryNoticeKind.warning,
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                Row(
+                  children: [
+                    Expanded(child: _metric(day.allocationOpen
+                        ? 'To allocate' : 'Unallocated (historical)',
+                        unallocated)),
+                    Expanded(child: _metric('Donated', donated)),
+                    Expanded(child: _metric('Discarded', discarded)),
+                  ],
                 ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _search,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'Search bread category',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _search.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _search.clear();
+                              setState(() {});
+                            },
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final (filter, label) in [
+                      (_LeftoverFilter.all, 'All'),
+                      (_LeftoverFilter.toAllocate, 'To allocate'),
+                      (_LeftoverFilter.donated, 'Donated'),
+                      (_LeftoverFilter.discarded, 'Discarded'),
+                    ])
+                      ChoiceChip(
+                        label: Text(label),
+                        selected: _filter == filter,
+                        onSelected: (_) => setState(() {
+                          _filter = filter;
+                          _filterChosen = true;
+                        }),
+                      ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${visible.length} of ${rows.length} categories',
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: query.isEmpty && _filter == _LeftoverFilter.all
+                          ? null
+                          : () => setState(() {
+                              _search.clear();
+                              _filter = _LeftoverFilter.all;
+                              _filterChosen = true;
+                            }),
+                      child: const Text('Clear filters'),
+                    ),
+                  ],
+                ),
+                if (visible.isEmpty && rows.isNotEmpty)
+                  const Text('No matching bread categories.'),
               ],
+              if (_loading || _busy) const LinearProgressIndicator(),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
               if (!_loading && day != null && day.items.isEmpty)
                 const Padding(
                   padding: EdgeInsets.only(top: 20),
                   child: Text('No completed simulation results for this date.'),
                 ),
-              if (day != null)
-                for (final row in day.items)
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            row.breadCategoryName,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          Text(
-                            'Leftover ${row.leftover} · Donated ${row.donated} · Discarded ${row.wasted}',
-                          ),
-                          Text(
-                            'Remaining to allocate: ${row.remainingUnallocated}',
-                          ),
-                          if (_manager && row.remainingUnallocated > 0)
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                OutlinedButton(
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _allocate(row, donation: true),
-                                  child: const Text('Donate'),
-                                ),
-                                OutlinedButton(
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _allocate(row, donation: false),
-                                  child: const Text('Record Waste'),
-                                ),
-                              ],
+              for (final row in visible)
+                Card(
+                  color: Colors.white,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          row.breadCategoryName,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _metric(
+                                'To allocate',
+                                row.remainingUnallocated,
+                              ),
                             ),
-                        ],
-                      ),
+                            Expanded(child: _metric('Donated', row.donated)),
+                            Expanded(child: _metric('Discarded', row.wasted)),
+                          ],
+                        ),
+                        if (row.leftover > 0)
+                          ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            title: const Text('Allocation details'),
+                            children: [
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  'Total leftover: ${row.leftover} units',
+                                ),
+                              ),
+                            ],
+                          ),
+                        if (_manager && day?.allocationOpen == true &&
+                            row.remainingUnallocated > 0)
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              OutlinedButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () => _allocate(row, donation: true),
+                                child: const Text('Donate'),
+                              ),
+                              OutlinedButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () => _allocate(row, donation: false),
+                                child: const Text('Dispose'),
+                              ),
+                            ],
+                          ),
+                      ],
                     ),
                   ),
-              if (_manager && _donations.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                Text(
-                  'Donation progress',
-                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-                for (final donation in _donations)
-                  ListTile(
-                    title: Text(
-                      '${donation.quantity} units · ${donation.charityPartnerName}',
-                    ),
-                    subtitle: Text(donation.status),
-                    trailing:
-                        donation.status == 'PENDING' ||
-                            donation.status == 'COLLECTED'
-                        ? TextButton(
-                            onPressed: _busy ? null : () => _advance(donation),
-                            child: const Text('Advance'),
-                          )
-                        : null,
-                  ),
+              if (_manager && _waste.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                ExpansionTile(
+                  title: const Text('Disposal history'),
+                  children: [
+                    for (final record in _waste)
+                      ListTile(
+                        title: Text(
+                          '${record.reason} · ${record.quantity} units',
+                        ),
+                        subtitle: Text(
+                          _day!.items
+                                  .where(
+                                    (row) =>
+                                        row.dailyResultId ==
+                                        record.dailyResultId,
+                                  )
+                                  .map((row) => row.breadCategoryName)
+                                  .firstOrNull ??
+                              'Bread',
+                        ),
+                        trailing: record.notes == null
+                            ? null
+                            : IconButton(
+                                tooltip: 'View notes',
+                                icon: const Icon(Icons.notes_outlined),
+                                onPressed: () => showDialog<void>(
+                                  context: context,
+                                  builder: (context) => AlertDialog(
+                                    title: const Text('Notes'),
+                                    content: Text(record.notes!),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(context),
+                                        child: const Text('Close'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                      ),
+                  ],
+                ),
+              ],
+              if (_manager && _donations.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                ExpansionTile(
+                  title: const Text('Donation history'),
+                  children: [
+                    for (final donation in _donations)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              '${donation.quantity} units - ${donation.charityPartnerName}',
+                            ),
+                            Text(donation.status),
+                            if (donation.status == 'PENDING' ||
+                                donation.status == 'COLLECTED')
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _advance(donation),
+                                  child: const Text('Confirm handover'),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
               ],
             ],
           ),
@@ -300,10 +543,16 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen> {
 }
 
 class _AllocationRequest {
-  const _AllocationRequest(this.quantity, this.charityId, this.detail);
+  const _AllocationRequest(
+    this.quantity,
+    this.charityId,
+    this.detail,
+    this.notes,
+  );
   final int quantity;
   final String? charityId;
   final String detail;
+  final String? notes;
 }
 
 class _AllocationDialog extends StatefulWidget {
@@ -311,10 +560,12 @@ class _AllocationDialog extends StatefulWidget {
     required this.row,
     required this.donation,
     required this.charities,
+    required this.submit,
   });
   final LeftoverRow row;
   final bool donation;
   final List<CharityPartner> charities;
+  final Future<void> Function(_AllocationRequest) submit;
   @override
   State<_AllocationDialog> createState() => _AllocationDialogState();
 }
@@ -324,6 +575,9 @@ class _AllocationDialogState extends State<_AllocationDialog> {
   final _quantity = TextEditingController();
   final _detail = TextEditingController();
   String? _charityId;
+  String? _reason;
+  bool _submitted = false;
+  String? _saveError;
   @override
   void dispose() {
     _quantity.dispose();
@@ -339,10 +593,12 @@ class _AllocationDialogState extends State<_AllocationDialog> {
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
               '${widget.row.breadCategoryName}: ${widget.row.remainingUnallocated} units available',
             ),
+            const SizedBox(height: 16),
             TextFormField(
               controller: _quantity,
               keyboardType: TextInputType.number,
@@ -357,15 +613,20 @@ class _AllocationDialogState extends State<_AllocationDialog> {
                 return null;
               },
             ),
+            const SizedBox(height: 16),
             if (widget.donation)
               DropdownButtonFormField<String>(
                 initialValue: _charityId,
+                isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Active charity'),
                 items: widget.charities
                     .map(
                       (partner) => DropdownMenuItem(
                         value: partner.id,
-                        child: Text(partner.name),
+                        child: Text(
+                          partner.name,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     )
                     .toList(),
@@ -373,42 +634,97 @@ class _AllocationDialogState extends State<_AllocationDialog> {
                 validator: (value) =>
                     value == null ? 'Choose a charity.' : null,
               ),
+            if (widget.donation) const SizedBox(height: 16),
+            if (!widget.donation)
+              DropdownButtonFormField<String>(
+                initialValue: _reason,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Reason'),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'OVERPRODUCTION',
+                    child: Text('Overproduction'),
+                  ),
+                  DropdownMenuItem(value: 'EXPIRED', child: Text('Expired')),
+                  DropdownMenuItem(
+                    value: 'QUALITY_ISSUE',
+                    child: Text('Quality issue'),
+                  ),
+                  DropdownMenuItem(value: 'DAMAGED', child: Text('Damaged')),
+                  DropdownMenuItem(value: 'OTHER', child: Text('Other')),
+                ],
+                onChanged: (value) => setState(() => _reason = value),
+                validator: (value) => value == null ? 'Choose a reason.' : null,
+              ),
+            if (!widget.donation) const SizedBox(height: 16),
             TextFormField(
               controller: _detail,
               maxLength: 500,
-              decoration: InputDecoration(
-                labelText: widget.donation
-                    ? 'Notes (optional)'
-                    : 'Disposal reason',
-              ),
-              validator: widget.donation
-                  ? null
-                  : (value) => value == null || value.trim().isEmpty
-                        ? 'A disposal reason is required.'
-                        : null,
+              decoration: const InputDecoration(labelText: 'Notes (optional)'),
             ),
+            if (widget.donation) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Confirm that these bread units have been handed over to the selected charity.',
+              ),
+            ],
+            if (_saveError != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                  _saveError!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
           ],
         ),
       ),
     ),
     actions: [
       TextButton(
-        onPressed: () => Navigator.pop(context),
+        onPressed: _submitted ? null : () => Navigator.pop(context),
         child: const Text('Cancel'),
       ),
       FilledButton(
-        onPressed: () {
-          if (!_formKey.currentState!.validate()) return;
-          Navigator.pop(
-            context,
-            _AllocationRequest(
-              int.parse(_quantity.text.trim()),
-              _charityId,
-              _detail.text.trim(),
-            ),
-          );
-        },
-        child: Text(widget.donation ? 'Confirm Donation' : 'Confirm Waste'),
+        onPressed: _submitted
+            ? null
+            : () async {
+                if (_submitted) return;
+                if (!_formKey.currentState!.validate()) return;
+                final request = _AllocationRequest(
+                  int.parse(_quantity.text.trim()),
+                  _charityId,
+                  widget.donation ? _detail.text.trim() : _reason!,
+                  widget.donation
+                      ? null
+                      : (_detail.text.trim().isEmpty
+                            ? null
+                            : _detail.text.trim()),
+                );
+                setState(() {
+                  _submitted = true;
+                  _saveError = null;
+                });
+                try {
+                  await widget.submit(request);
+                  if (context.mounted) {
+                    Navigator.pop(context, true);
+                  }
+                } catch (_) {
+                  if (mounted) {
+                    setState(() {
+                      _submitted = false;
+                      _saveError =
+                          'Could not save. Check the balance and try again.';
+                    });
+                  }
+                }
+              },
+        child: Text(
+          _submitted
+              ? 'Saving...'
+              : (widget.donation ? 'Confirm Donation' : 'Confirm disposal'),
+        ),
       ),
     ],
   );

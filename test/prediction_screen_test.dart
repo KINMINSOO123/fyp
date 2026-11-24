@@ -10,6 +10,7 @@ class FakePredictionGateway implements PredictionGateway {
   NextPredictionState state;
   int generationCount = 0;
   final requestedDates = <String>[];
+  final generatedDates = <String>[];
   final savedByDate = <String, List<DailyPrediction>>{};
 
   @override
@@ -44,9 +45,110 @@ class FakePredictionGateway implements PredictionGateway {
       ],
     );
   }
+
+  @override
+  Future<void> generateForDate(String date) async {
+    generationCount++;
+    generatedDates.add(date);
+    savedByDate[date] = [
+      DailyPrediction.fromJson({
+        'id': 'same-day-prediction',
+        'targetDate': date,
+        'breadCategoryId': 'category-1',
+        'breadCategoryName': 'Wholemeal Bread',
+        'predictedUnitsSold': 11,
+        'predictionMode': 'COLD_START',
+        'confidence': null,
+        'modelVersionId': null,
+        'contextSnapshot': {'forecastHorizon': 'SAME_DAY'},
+      }),
+    ];
+  }
 }
 
 void main() {
+  testWidgets(
+    'prediction search combines with mode and low-confidence filters',
+    (tester) async {
+      DailyPrediction item(String name, String mode, num? confidence) =>
+          DailyPrediction.fromJson({
+            'id': name,
+            'targetDate': '2026-11-05',
+            'breadCategoryId': name,
+            'breadCategoryName': name,
+            'predictedUnitsSold': 12,
+            'predictionMode': mode,
+            'confidence': confidence,
+            'modelVersionId': mode == 'MODEL' ? 'model-$name' : null,
+            'contextSnapshot': {'confidenceThreshold': 75},
+          });
+      final gateway = FakePredictionGateway(
+        NextPredictionState(
+          targetDate: '2026-11-05',
+          predictions: [
+            item('Coconut Bun', 'MODEL', 85),
+            item('Butter Bun', 'MODEL', 60),
+            item('Wholemeal Bread', 'COLD_START', null),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PredictionScreen(
+            role: UserRole.bakeryManager,
+            gateway: gateway,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('3 of 3 categories'), findsOneWidget);
+      await tester.tap(find.text('Low confidence'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 of 3 categories'), findsOneWidget);
+      expect(find.text('Coconut Bun'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'BUTTER');
+      await tester.pumpAndSettle();
+      expect(find.text('1 of 3 categories'), findsOneWidget);
+      expect(find.text('Butter Bun'), findsOneWidget);
+      await tester.tap(find.text('Cold start').first);
+      await tester.pumpAndSettle();
+      expect(find.text('0 of 3 categories'), findsOneWidget);
+      expect(
+        find.text('No bread categories match this search and filter.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Clear filters'));
+      await tester.pumpAndSettle();
+      expect(find.text('3 of 3 categories'), findsOneWidget);
+      expect(gateway.generationCount, 0);
+    },
+  );
+
+  testWidgets('manager generates a separately labelled same-day estimate', (
+    tester,
+  ) async {
+    final gateway = FakePredictionGateway(
+      const NextPredictionState(targetDate: '2026-11-05', predictions: []),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PredictionScreen(
+          role: UserRole.bakeryManager,
+          gateway: gateway,
+          initialDate: '2026-11-04',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Generate Same-day Estimate'), findsOneWidget);
+    await tester.tap(find.text('Generate Same-day Estimate'));
+    await tester.pumpAndSettle();
+    expect(gateway.generatedDates, ['2026-11-04']);
+    expect(find.text('11 units'), findsOneWidget);
+    expect(find.text('Generate Same-day Estimate'), findsNothing);
+    expect(find.textContaining('Same-day estimate'), findsWidgets);
+  });
+
   testWidgets('manager explicitly generates then sees cold-start result', (
     tester,
   ) async {

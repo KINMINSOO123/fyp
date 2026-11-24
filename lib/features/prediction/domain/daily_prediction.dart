@@ -22,6 +22,8 @@ class DailyPrediction {
   final double? confidence;
   final String? modelVersionId;
   final Map<String, dynamic>? contextSnapshot;
+  bool get isSameDayEstimate =>
+      contextSnapshot?['forecastHorizon'] == 'SAME_DAY';
 
   bool get isLowConfidence {
     if (mode == PredictionMode.coldStart) return true;

@@ -80,7 +80,8 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
           evaluation != null &&
           evaluation.holdoutFingerprint == candidateEval.holdoutFingerprint &&
           evaluation.holdoutStart == candidateEval.holdoutStart &&
-          evaluation.holdoutEnd == candidateEval.holdoutEnd) {
+          evaluation.holdoutEnd == candidateEval.holdoutEnd &&
+          evaluation.sampleCount == candidateEval.sampleCount) {
         return version;
       }
     }
@@ -120,6 +121,7 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
   }
 
   Future<void> _run(Future<void> Function() action, String success) async {
+    if (_busy || _loading) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -141,34 +143,97 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
   }
 
   String _metric(double? value, {String suffix = ''}) =>
-      value == null ? 'Not Applicable' : '${value.toStringAsFixed(2)}$suffix';
+      value == null ? 'N/A' : '${value.toStringAsFixed(2)}$suffix';
 
-  Widget _metrics(String label, ModelEvaluationReview evaluation) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
+  Widget _metricTile(String label, String value) => Card(
+    color: Colors.white,
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 4),
+          Text(value, style: Theme.of(context).textTheme.titleMedium),
+        ],
+      ),
+    ),
+  );
+
+  Widget _metricTiles(ModelEvaluationReview evaluation) => Column(
+    children: [
+      Row(
+        children: [
+          Expanded(child: _metricTile('MAE', _metric(evaluation.mae))),
+          Expanded(child: _metricTile('RMSE', _metric(evaluation.rmse))),
+        ],
+      ),
+      Row(
+        children: [
+          Expanded(
+            child: _metricTile('MAPE', _metric(evaluation.mape, suffix: '%')),
+          ),
+          Expanded(child: _metricTile('RÂ²', _metric(evaluation.rSquared))),
+        ],
+      ),
+    ],
+  );
+
+  Widget _comparisonRow(String label, ModelEvaluationReview evaluation) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 6),
-            Text(
-              'MAE ${_metric(evaluation.mae)} · RMSE ${_metric(evaluation.rmse)}',
+            Expanded(flex: 50, child: Text(label)),
+            Expanded(
+              flex: 25,
+              child: Text(_metric(evaluation.mae), textAlign: TextAlign.right),
             ),
-            Text(
-              'MAPE ${_metric(evaluation.mape, suffix: '%')} · R² ${_metric(evaluation.rSquared)}',
+            Expanded(
+              flex: 25,
+              child: Text(_metric(evaluation.rmse), textAlign: TextAlign.right),
             ),
-            Text(
-              'Test: ${evaluation.holdoutStart} to ${evaluation.holdoutEnd} · ${evaluation.sampleCount} days',
-            ),
-            Text('MAPE sample: ${evaluation.mapeSampleCount} nonzero actuals'),
-            Text('Origin: ${evaluation.evaluationLabel}'),
-            Text(evaluation.dataOrigins.join(', ')),
           ],
         ),
-      ),
-    );
-  }
+      );
+
+  Widget _originRows(String label, Map<String, int>? counts) => ExpansionTile(
+    tilePadding: EdgeInsets.zero,
+    shape: const Border(),
+    collapsedShape: const Border(),
+    title: Text(label),
+    children: counts == null
+        ? [
+            const SizedBox(
+              width: double.infinity,
+              child: Text('Origin counts unavailable.'),
+            ),
+          ]
+        : [
+            for (final (key, title) in const [
+              ('ACTUAL_TRANSACTION', 'Actual transactions'),
+              ('IMPORTED_HISTORICAL', 'Imported history'),
+              ('SIMULATION_GENERATED', 'Simulated sales'),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(title)),
+                      Text(
+                        counts.containsKey(key)
+                            ? '${counts[key]} observations'
+                            : 'N/A',
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -190,9 +255,13 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
     final canActivate =
         model != null &&
         model.isRandomForestCandidate &&
+        model.targetDefinition == 'DEMAND_SOLD_PLUS_LOST_V2' &&
         evaluation != null &&
+        evaluation.targetDefinition == 'DEMAND_SOLD_PLUS_LOST_V2' &&
         (active == null ||
             (comparableActive != null &&
+                comparableActive.latestEvaluation?.targetDefinition ==
+                    'DEMAND_SOLD_PLUS_LOST_V2' &&
                 evaluation.mae <= comparableActive.latestEvaluation!.mae));
     return Scaffold(
       appBar: AppBar(title: const Text('Model Version')),
@@ -216,82 +285,316 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
               ],
               if (model != null) ...[
                 Text(
-                  '${model.breadCategoryName} · v${model.version}',
+                  '${model.breadCategoryName} Â· v${model.version}',
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
                 const SizedBox(height: 8),
-                Text(
-                  '${model.modelType == ModelType.randomForest ? 'Random Forest' : 'Linear Regression'} · ${model.lifecycleStatus.name.toUpperCase()}',
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      model.modelType == ModelType.randomForest
+                          ? 'Random Forest'
+                          : 'Linear Regression',
+                    ),
+                    Chip(
+                      label: Text(model.lifecycleStatus.name.toUpperCase()),
+                      avatar: Icon(
+                        model.lifecycleStatus == ModelStatus.active
+                            ? Icons.check_circle
+                            : Icons.circle_outlined,
+                        size: 16,
+                      ),
+                      backgroundColor:
+                          model.lifecycleStatus == ModelStatus.active
+                          ? const Color(0xFFE7F4E9)
+                          : null,
+                    ),
+                  ],
                 ),
+                if (model.isHistoricalSimulationModel)
+                  Text(
+                    model.historicalSelectedFromDate == null
+                        ? 'Historical simulation candidate; simulated sales provenance is retained.'
+                        : 'Used for saved simulated operations from ${model.historicalSelectedFromDate}. This is not the current active model.',
+                  ),
                 Text(
-                  'Training: ${model.trainingStart} to ${model.trainingEnd}',
+                  model.targetDefinition == 'DEMAND_SOLD_PLUS_LOST_V2'
+                      ? 'Target: Sold + lost sales'
+                      : 'Target: Sold units (legacy)',
                 ),
-                if (model.holdoutStart != null)
-                  Text('Reserved test period starts ${model.holdoutStart}'),
+                if ((model.trainingOriginCounts?['IMPORTED_HISTORICAL'] ?? 0) >
+                        0 ||
+                    (model.trainingOriginCounts?['SIMULATION_GENERATED'] ?? 0) >
+                        0)
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      if ((model.trainingOriginCounts?['IMPORTED_HISTORICAL'] ??
+                              0) >
+                          0)
+                        const Chip(label: Text('Imported history')),
+                      if ((model.trainingOriginCounts?['SIMULATION_GENERATED'] ??
+                              0) >
+                          0)
+                        const Chip(label: Text('Synthetic history')),
+                    ],
+                  ),
                 const SizedBox(height: 12),
                 if (evaluation == null)
-                  const Text('No saved evaluation for this version.')
+                  const Card(
+                    color: Colors.white,
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text('Evaluation required'),
+                    ),
+                  )
                 else ...[
-                  _metrics('Selected version', evaluation),
-                  if (baseline?.latestEvaluation != null)
-                    _metrics(
-                      'Linear Regression baseline · same test set',
-                      baseline!.latestEvaluation!,
+                  Text(
+                    evaluation.targetDefinition == 'DEMAND_SOLD_PLUS_LOST_V2'
+                        ? 'Demand evaluation (sold + lost sales)'
+                        : 'Sales evaluation (legacy)',
+                  ),
+                  _metricTiles(evaluation),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Tooltip(
+                      message:
+                          'MAE and RMSE: lower is better. RÂ² can be negative and is not percentage accuracy.',
+                      child: Icon(
+                        Icons.info_outline,
+                        semanticLabel: 'Metric guidance',
+                      ),
                     ),
-                  if (comparableActive?.latestEvaluation != null)
-                    _metrics(
-                      'Current active Random Forest · same test set',
-                      comparableActive!.latestEvaluation!,
+                  ),
+                  Text(
+                    'Common test: ${evaluation.holdoutStart} to ${evaluation.holdoutEnd} Â· ${evaluation.sampleCount} observations',
+                  ),
+                  Card(
+                    color: Colors.white,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Model comparison',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const Text(
+                            'Shown comparisons share the saved holdout fingerprint, dates and sample count.',
+                          ),
+                          const SizedBox(height: 8),
+                          const Row(
+                            children: [
+                              Expanded(flex: 50, child: Text('Model')),
+                              Expanded(
+                                flex: 25,
+                                child: Text('MAE', textAlign: TextAlign.right),
+                              ),
+                              Expanded(
+                                flex: 25,
+                                child: Text('RMSE', textAlign: TextAlign.right),
+                              ),
+                            ],
+                          ),
+                          _comparisonRow(
+                            model.modelType == ModelType.randomForest
+                                ? 'Selected RF'
+                                : 'Selected LR',
+                            evaluation,
+                          ),
+                          if (baseline?.latestEvaluation != null &&
+                              baseline!.id != model.id)
+                            _comparisonRow(
+                              'Paired LR',
+                              baseline.latestEvaluation!,
+                            ),
+                          if (comparableActive?.latestEvaluation != null &&
+                              comparableActive!.id != model.id)
+                            _comparisonRow(
+                              'Current active RF',
+                              comparableActive.latestEvaluation!,
+                            ),
+                          if (active != null &&
+                              comparableActive == null &&
+                              model.isRandomForestCandidate)
+                            const Text(
+                              'Current active RF has no evaluation on this common holdout.',
+                            ),
+                          ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            shape: const Border(),
+                            collapsedShape: const Border(),
+                            title: const Text('More comparison details'),
+                            children: [
+                              SizedBox(
+                                width: double.infinity,
+                                child: Text(
+                                  'Selected MAPE: ${_metric(evaluation.mape, suffix: '%')} Â· RÂ²: ${_metric(evaluation.rSquared)}',
+                                ),
+                              ),
+                              if (baseline?.latestEvaluation != null &&
+                                  baseline!.id != model.id)
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: Text(
+                                    'Paired LR MAPE: ${_metric(baseline.latestEvaluation!.mape, suffix: '%')} Â· RÂ²: ${_metric(baseline.latestEvaluation!.rSquared)}',
+                                  ),
+                                ),
+                              if (comparableActive?.latestEvaluation != null &&
+                                  comparableActive!.id != model.id)
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: Text(
+                                    'Current active RF MAPE: ${_metric(comparableActive.latestEvaluation!.mape, suffix: '%')} Â· RÂ²: ${_metric(comparableActive.latestEvaluation!.rSquared)}',
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                  if (active != null &&
-                      comparableActive == null &&
-                      model.isRandomForestCandidate)
-                    const Text(
-                      'The current active model has no latest evaluation on this test set. Evaluate this candidate again before activation.',
-                    ),
+                  ),
                 ],
-                if (model.trainingOriginCounts != null)
-                  Text('Training origins: ${model.trainingOriginCounts}'),
-                if (model.holdoutOriginCounts != null)
-                  Text('Initial holdout origins: ${model.holdoutOriginCounts}'),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  shape: const Border(),
+                  collapsedShape: const Border(),
+                  title: const Text('Data and technical details'),
+                  children: [
+                    SizedBox(
+                      width: double.infinity,
+                      child: Text(
+                        'Training: ${model.trainingStart} to ${model.trainingEnd}',
+                      ),
+                    ),
+                    if (model.holdoutStart != null)
+                      SizedBox(
+                        width: double.infinity,
+                        child: Text(
+                          'Reserved holdout starts ${model.holdoutStart}',
+                        ),
+                      ),
+                    if (model.isHistoricalSimulationModel) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: Text('Historical source: ${model.historicalSourceReference}'),
+                      ),
+                      SizedBox(
+                        width: double.infinity,
+                        child: Text('Planning date: ${model.historicalPlanningDate ?? 'Unavailable'}'),
+                      ),
+                      SizedBox(
+                        width: double.infinity,
+                        child: Text('Historical selection: ${model.historicalSelectionReason ?? 'Comparison baseline'}'),
+                      ),
+                    ],
+                    if (evaluation != null) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: Text(
+                          'MAPE sample: ${evaluation.mapeSampleCount} nonzero actuals',
+                        ),
+                      ),
+                      SizedBox(
+                        width: double.infinity,
+                        child: Text(
+                          'Evaluation source: ${evaluation.evaluationLabel}',
+                        ),
+                      ),
+                      SizedBox(
+                        width: double.infinity,
+                        child: Text(
+                          'Holdout fingerprint: ${evaluation.holdoutFingerprint}',
+                        ),
+                      ),
+                    ],
+                    _originRows(
+                      'Training observations',
+                      model.trainingOriginCounts,
+                    ),
+                    _originRows(
+                      'Initial holdout observations',
+                      model.holdoutOriginCounts,
+                    ),
+                    const SizedBox(
+                      width: double.infinity,
+                      child: Text(
+                        'Fit-sample count is not provided by this API.',
+                      ),
+                    ),
+                    const SizedBox(
+                      width: double.infinity,
+                      child: Text(
+                        'Historical comparator model ID is not provided by this API.',
+                      ),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 16),
                 if (model.isRandomForestCandidate) ...[
-                  FilledButton.icon(
-                    onPressed: _loading || _busy
-                        ? null
-                        : () => _run(
-                            () => widget.gateway.evaluate(model.id),
-                            'Evaluation saved. Review the common test set.',
-                          ),
-                    icon: const Icon(Icons.assessment_outlined),
-                    label: const Text('Evaluate Candidate'),
-                  ),
-                  FilledButton.icon(
-                    onPressed: !_loading && !_busy && canActivate
-                        ? () async {
-                            final description = active == null
-                                ? 'Activate this first Random Forest model with MAE ${_metric(evaluation.mae)} on ${evaluation.holdoutStart} to ${evaluation.holdoutEnd}?'
-                                : 'Candidate MAE ${_metric(evaluation.mae)} versus active MAE ${_metric(comparableActive!.latestEvaluation!.mae)} on the same test set (${evaluation.holdoutStart} to ${evaluation.holdoutEnd}). Activate this candidate?';
-                            if (!await _confirm(
-                                  'Activate candidate?',
-                                  description,
-                                  'Activate',
-                                ) ||
-                                !mounted) {
-                              return;
+                  if (evaluation == null)
+                    FilledButton.icon(
+                      onPressed: _loading || _busy
+                          ? null
+                          : () => _run(
+                              () => widget.gateway.evaluate(model.id),
+                              'Evaluation saved. Review the common test set.',
+                            ),
+                      icon: const Icon(Icons.assessment_outlined),
+                      label: const Text('Evaluate candidate'),
+                    ),
+                  if (evaluation != null)
+                    FilledButton.icon(
+                      onPressed: !_loading && !_busy && canActivate
+                          ? () async {
+                              final description = active == null
+                                  ? 'Activate this first Random Forest model with MAE ${_metric(evaluation.mae)} on ${evaluation.holdoutStart} to ${evaluation.holdoutEnd}?'
+                                  : 'Candidate MAE ${_metric(evaluation.mae)} versus active MAE ${_metric(comparableActive!.latestEvaluation!.mae)} on the same test set (${evaluation.holdoutStart} to ${evaluation.holdoutEnd}). Activate this candidate?';
+                              if (!await _confirm(
+                                    'Activate candidate?',
+                                    description,
+                                    'Activate',
+                                  ) ||
+                                  !mounted) {
+                                return;
+                              }
+                              await _run(
+                                () => widget.gateway.activate(
+                                  model.id,
+                                  evaluation.id,
+                                ),
+                                'Candidate activated.',
+                              );
                             }
-                            await _run(
-                              () => widget.gateway.activate(
-                                model.id,
-                                evaluation.id,
-                              ),
-                              'Candidate activated.',
-                            );
-                          }
-                        : null,
-                    icon: const Icon(Icons.check_circle_outline),
-                    label: const Text('Activate Candidate'),
-                  ),
+                          : null,
+                      icon: const Icon(Icons.check_circle_outline),
+                      label: const Text('Activate candidate'),
+                    ),
+                  if (evaluation != null)
+                    OutlinedButton.icon(
+                      onPressed: _loading || _busy
+                          ? null
+                          : () => _run(
+                              () => widget.gateway.evaluate(model.id),
+                              'Evaluation saved. Review the common test set.',
+                            ),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Re-evaluate'),
+                    ),
+                  if (evaluation != null && canActivate)
+                    const Text(
+                      'Eligible for activation under the current MAE comparison.',
+                    ),
+                  if (evaluation != null &&
+                      !canActivate &&
+                      active != null &&
+                      comparableActive == null)
+                    const Text(
+                      'Activation unavailable: no verified common-holdout active RF evaluation.',
+                    ),
                   if (evaluation != null &&
                       active != null &&
                       comparableActive != null &&

@@ -20,6 +20,7 @@ donationRouter.post("/", requireRole("BAKERY_MANAGER"), leftovers.donate);
 donationRouter.patch("/:donationId/status", requireRole("BAKERY_MANAGER"),
   leftovers.advanceDonation);
 wasteRouter.post("/", requireRole("BAKERY_MANAGER"), leftovers.recordWaste);
+wasteRouter.get("/", requireRole("BAKERY_MANAGER"), leftovers.listWaste);
 charityAdminRouter.get("/", charities.list);
 charityAdminRouter.post("/", charities.create);
 charityAdminRouter.patch("/:partnerId", charities.update);

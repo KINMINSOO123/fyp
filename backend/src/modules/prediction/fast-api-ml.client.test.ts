@@ -190,7 +190,8 @@ test("T-DP-ML-07 [BR-DP-03, FR-DP-06]: accepts candidate metadata without activa
       fitSampleCount: 23,
       holdoutSampleCount: 6,
       historicalContextDefaultCount: 29,
-      featureVersion: 1,
+      featureVersion: 2,
+      targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2",
       trainingFingerprint: "c".repeat(64),
       trainingOrigins: {
         ACTUAL_TRANSACTION: 0, IMPORTED_HISTORICAL: 0, SIMULATION_GENERATED: 24,

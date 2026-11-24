@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/theme/bakery_theme.dart';
+import '../../../core/theme/bakery_widgets.dart';
 import '../../prediction/data/prediction_service.dart';
 import '../data/recommendation_service.dart';
 import '../data/restock_service.dart';
 import 'manager_restock_screen.dart';
 import '../domain/recommendation_plan.dart';
+
+enum _PlanFilter { all, unconfirmed, confirmed }
 
 class ProductionPlanningScreen extends StatefulWidget {
   const ProductionPlanningScreen({
@@ -13,6 +17,8 @@ class ProductionPlanningScreen extends StatefulWidget {
     this.predictionGateway,
     this.restockGateway,
     this.restockScreenBuilder,
+    this.initialDate,
+    this.initialCategoryName,
     super.key,
   });
   final RecommendationGateway? gateway;
@@ -20,6 +26,8 @@ class ProductionPlanningScreen extends StatefulWidget {
   final RestockGateway? restockGateway;
   final Widget Function(String ingredientId, num suggestedGrams)?
   restockScreenBuilder;
+  final String? initialDate;
+  final String? initialCategoryName;
 
   @override
   State<ProductionPlanningScreen> createState() =>
@@ -33,12 +41,24 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
   RecommendationPlan? _plan;
   RestockPreview? _restock;
   String? _date;
+  String? _tomorrowDate;
+  String? get _todayDate {
+    final tomorrow = DateTime.tryParse(_tomorrowDate ?? '');
+    return tomorrow
+        ?.subtract(const Duration(days: 1))
+        .toIso8601String()
+        .substring(0, 10);
+  }
+
+  bool get _editable => _date == _todayDate || _date == _tomorrowDate;
   String? _error;
   String? _restockError;
   bool _missingPrediction = false;
   bool _loading = true;
   bool _busy = false;
   int _loadVersion = 0;
+  final TextEditingController _categorySearch = TextEditingController();
+  _PlanFilter _filter = _PlanFilter.all;
 
   @override
   void initState() {
@@ -46,11 +66,14 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
     _gateway = widget.gateway ?? RecommendationService();
     _predictionGateway = widget.predictionGateway ?? PredictionService();
     _restockGateway = widget.restockGateway ?? RestockService();
+    _date = widget.initialDate;
+    _categorySearch.text = widget.initialCategoryName ?? '';
     _load();
   }
 
   @override
   void dispose() {
+    _categorySearch.dispose();
     if (widget.gateway == null) (_gateway as RecommendationService).close();
     if (widget.predictionGateway == null) {
       (_predictionGateway as PredictionService).close();
@@ -96,6 +119,7 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
       if (!mounted || version != _loadVersion) return;
       setState(() {
         _date = date;
+        _tomorrowDate = next.targetDate;
         _missingPrediction = plan == null;
         _plan = plan;
         _restock = restock;
@@ -161,9 +185,72 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
     }
   }
 
+  Future<void> _showRestockDetails() async {
+    final shortages = _restock?.shortages ?? const <Map<String, dynamic>>[];
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.7,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Ingredients to restock',
+                  style: Theme.of(sheetContext).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Additional stock for desired production across all categories.',
+                ),
+                const SizedBox(height: 8),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: shortages.length,
+                    itemBuilder: (context, index) {
+                      final shortage = shortages[index];
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text('${shortage['ingredientName']}'),
+                        subtitle: Text(
+                          '${_grams(shortage['additionalGrams'] as num)} g additional',
+                        ),
+                        trailing: !_editable || _busy
+                            ? null
+                            : TextButton(
+                                onPressed: () async {
+                                  Navigator.pop(sheetContext);
+                                  await _restockIngredient(shortage);
+                                },
+                                child: const Text('Restock'),
+                              ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _edit(RecommendationEntry entry) async {
     final date = _date;
-    if (date == null || _busy || entry.state == PlanningState.processed) return;
+    if (date == null ||
+        !_editable ||
+        _busy ||
+        entry.state == PlanningState.processed) {
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -210,10 +297,27 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
   @override
   Widget build(BuildContext context) {
     final plan = _plan;
+    final entries = plan?.entries ?? const <RecommendationEntry>[];
     final completed =
-        plan != null &&
-        plan.entries.isNotEmpty &&
-        plan.entries.every((entry) => entry.state == PlanningState.processed);
+        entries.isNotEmpty &&
+        entries.every((entry) => entry.state == PlanningState.processed);
+    final confirmedCount = entries
+        .where(
+          (entry) =>
+              entry.state == PlanningState.confirmed ||
+              entry.state == PlanningState.processed,
+        )
+        .length;
+    final query = _categorySearch.text.trim().toLowerCase();
+    final visible = entries.where((entry) {
+      if (!entry.breadCategoryName.toLowerCase().contains(query)) return false;
+      return switch (_filter) {
+        _PlanFilter.all => true,
+        _PlanFilter.unconfirmed => entry.state == PlanningState.unconfirmed,
+        _PlanFilter.confirmed => entry.state != PlanningState.unconfirmed,
+      };
+    }).toList();
+    final restockCount = _restock?.shortages.length ?? 0;
     return Scaffold(
       appBar: AppBar(title: const Text('Production Planning')),
       body: SafeArea(
@@ -226,25 +330,31 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      'Selected production date: ${_date ?? (_loading ? 'Loading...' : 'Unavailable')}',
-                      style: Theme.of(context).textTheme.titleMedium,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Production date',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                        Text(
+                          _date ?? (_loading ? 'Loading...' : 'Unavailable'),
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ],
                     ),
                   ),
-                  TextButton(
+                  TextButton.icon(
                     onPressed: _loading || _busy ? null : _chooseDate,
-                    child: const Text('Change'),
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    label: const Text('Change'),
                   ),
                 ],
               ),
-              const Text('Confirming a plan does not deduct inventory.'),
               if (_loading || _busy) const LinearProgressIndicator(),
               if (_error != null) ...[
-                const SizedBox(height: 12),
-                Text(
-                  _error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
+                const SizedBox(height: 8),
+                BakeryNotice(_error!, kind: BakeryNoticeKind.error),
                 TextButton(
                   onPressed: _loading ? null : _load,
                   child: const Text('Retry'),
@@ -252,115 +362,371 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
               ],
               if (_missingPrediction && !_loading)
                 const Padding(
-                  padding: EdgeInsets.only(top: 24),
-                  child: Text('No predictions available for this date.'),
+                  padding: EdgeInsets.only(top: 16),
+                  child: BakeryNotice(
+                    'No predictions available for this date.',
+                  ),
                 ),
               if (plan != null) ...[
-                if (completed)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 12),
-                    child: Text(
-                      'Production completed for this date. This plan is read-only.',
-                    ),
-                  ),
-                if (_restockError != null) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    'Restock preview unavailable: $_restockError',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ],
-                if (_restock?.needsRestock == true) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    'Ingredient shortages for desired production',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  for (final shortage in _restock!.shortages)
-                    Card(
-                      child: ListTile(
-                        title: Text(
-                          '${shortage['ingredientName']}: '
-                          '${(shortage['additionalGrams'] as num).toStringAsFixed(3)} g additional',
-                        ),
-                        trailing: completed
-                            ? null
-                            : TextButton(
-                                onPressed: _busy
-                                    ? null
-                                    : () => _restockIngredient(shortage),
-                                child: const Text('Restock'),
-                              ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '$confirmedCount of ${entries.length} categories confirmed',
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
-                ],
-                if (plan.hasShortage) ...[
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Confirmed commitments exceed valid stock. No new recommendation is available.',
-                  ),
-                  for (final shortage in plan.shortages)
-                    Text(
-                      '${shortage.name}: ${shortage.shortageGrams.toStringAsFixed(3)} g short',
+                    const Tooltip(
+                      message: 'Confirming a plan does not deduct inventory.',
+                      child: Icon(Icons.info_outline, size: 20),
                     ),
+                  ],
+                ),
+                if (completed)
+                  const BakeryNotice(
+                    'Production completed. Plans are read-only.',
+                  ),
+                if (plan.hasShortage) ...[
+                  const SizedBox(height: 8),
+                  BakeryNotice(
+                    'Confirmed commitments exceed valid stock for '
+                    '${plan.shortages.length} ingredient(s). New recommendations '
+                    'are paused until stock or decisions change.',
+                    kind: BakeryNoticeKind.warning,
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _showCommitmentShortages(plan),
+                    icon: const Icon(Icons.warning_amber_outlined),
+                    label: const Text('View confirmed-stock shortage'),
+                  ),
+                ],
+                if (_restockError != null)
+                  BakeryNotice(
+                    'Desired-stock preview unavailable: $_restockError',
+                    kind: BakeryNoticeKind.warning,
+                  ),
+                if (restockCount > 0) ...[
+                  const SizedBox(height: 8),
+                  Card(
+                    child: ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.inventory_2_outlined),
+                      title: Text(
+                        '$restockCount ingredient(s) need more stock',
+                      ),
+                      subtitle: const Text(
+                        'For desired quantities across all categories',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: _showRestockDetails,
+                    ),
+                  ),
                 ],
                 const SizedBox(height: 12),
-                for (final entry in plan.entries)
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            entry.breadCategoryName,
-                            style: Theme.of(context).textTheme.titleMedium,
+                Text(
+                  'Category plans',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _categorySearch,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText: 'Search bread category',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _categorySearch.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            onPressed: () {
+                              _categorySearch.clear();
+                              setState(() {});
+                            },
+                            icon: const Icon(Icons.clear),
                           ),
-                          Text(
-                            'Predicted sales: ${entry.predictedUnitsSold} units',
-                          ),
-                          Text(
-                            entry.predictionMode == 'COLD_START'
-                                ? 'Cold-start Â· Low-confidence heuristic estimate'
-                                : '${entry.lowConfidence ? 'Low Confidence' : 'Model agreement'}: ${entry.confidence!.toStringAsFixed(1)}%',
-                          ),
-                          Text(
-                            'Recommended: ${entry.recommendedProduction?.toString() ?? 'Unavailable'} units',
-                          ),
-                          if (entry.maxProducible != null)
-                            Text(
-                              'Maximum at this planning step: ${entry.maxProducible} units',
-                            ),
-                          if (entry.finalSelectedQty != null)
-                            Text('Confirmed: ${entry.finalSelectedQty} units'),
-                          Text('Status: ${entry.state.name.toUpperCase()}'),
-                          const SizedBox(height: 6),
-                          for (final ingredient in entry.ingredientRequirements)
-                            Text(
-                              '${ingredient.name}: ${ingredient.gramsPerUnit.toStringAsFixed(3)} g/unit',
-                            ),
-                          if (!plan.hasShortage &&
-                              entry.state != PlanningState.processed)
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: OutlinedButton(
-                                onPressed: _busy ? null : () => _edit(entry),
-                                child: Text(
-                                  entry.state == PlanningState.confirmed
-                                      ? 'Revise Decision'
-                                      : 'Confirm Production',
-                                ),
-                              ),
-                            ),
-                        ],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final (filter, label) in [
+                      (_PlanFilter.all, 'All'),
+                      (_PlanFilter.unconfirmed, 'Unconfirmed'),
+                      (_PlanFilter.confirmed, 'Confirmed'),
+                    ])
+                      ChoiceChip(
+                        label: Text(label),
+                        selected: _filter == filter,
+                        onSelected: (_) {
+                          FocusScope.of(context).unfocus();
+                          setState(() => _filter = filter);
+                        },
                       ),
-                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    '${visible.length} of ${entries.length} categories',
+                  ),
+                ),
+                if (visible.isEmpty)
+                  const BakeryNotice(
+                    'No categories match this search and filter.',
+                  ),
+                for (final entry in visible)
+                  _PlanCard(
+                    entry: entry,
+                    commitmentShortage: plan.hasShortage,
+                    canEdit:
+                        _editable &&
+                        !completed &&
+                        !plan.hasShortage &&
+                        entry.state != PlanningState.processed,
+                    onEdit: () => _edit(entry),
                   ),
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showCommitmentShortages(RecommendationPlan plan) =>
+      showModalBottomSheet<void>(
+        context: context,
+        builder: (context) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                Text(
+                  'Confirmed-stock shortage',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const Text(
+                  'Outstanding confirmed quantities exceed valid stock.',
+                ),
+                for (final shortage in plan.shortages)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(shortage.name),
+                    subtitle: Text('${_grams(shortage.shortageGrams)} g short'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
+String _grams(num value) {
+  final fixed = value.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+  final parts = fixed.split('.');
+  final digits = parts[0];
+  final grouped = digits.replaceAllMapped(
+    RegExp(r'\B(?=(\d{3})+(?!\d))'),
+    (match) => ',',
+  );
+  return parts.length == 2 ? '$grouped.${parts[1]}' : grouped;
+}
+
+class _PlanCard extends StatelessWidget {
+  const _PlanCard({
+    required this.entry,
+    required this.commitmentShortage,
+    required this.canEdit,
+    required this.onEdit,
+  });
+  final RecommendationEntry entry;
+  final bool commitmentShortage;
+  final bool canEdit;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final confirmed = entry.state == PlanningState.confirmed;
+    final processed = entry.state == PlanningState.processed;
+    final color = processed
+        ? Theme.of(context).colorScheme.surfaceContainerLow
+        : BakeryColors.surface;
+    final statusColor = confirmed
+        ? Colors.green.shade900
+        : processed
+        ? Theme.of(context).colorScheme.onSurfaceVariant
+        : Colors.brown.shade800;
+    final recommendation = entry.recommendedProduction;
+    final recommendationText = recommendation == null
+        ? commitmentShortage
+              ? 'Unavailable: confirmed stock shortage'
+              : 'Unavailable: refresh plan'
+        : '$recommendation units';
+    return Card(
+      color: color,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              entry.breadCategoryName,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Icon(
+                  confirmed
+                      ? Icons.check_circle
+                      : processed
+                      ? Icons.lock_outline
+                      : Icons.schedule,
+                  size: 18,
+                  color: statusColor,
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    confirmed
+                        ? 'Confirmed decision'
+                        : processed
+                        ? 'Production completed'
+                        : 'Needs confirmation',
+                    style: TextStyle(
+                      color: statusColor,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final values = [
+                  ('Predicted', '${entry.predictedUnitsSold} units'),
+                  (
+                    confirmed || processed
+                        ? 'Saved recommendation'
+                        : 'Current recommendation',
+                    recommendationText,
+                  ),
+                  (
+                    'Confirmed',
+                    entry.finalSelectedQty == null
+                        ? 'Not confirmed'
+                        : '${entry.finalSelectedQty} units',
+                  ),
+                ];
+                final narrow =
+                    constraints.maxWidth < 320 ||
+                    MediaQuery.textScalerOf(context).scale(1) > 1.3;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 10,
+                  children: [
+                    for (final (label, value) in values)
+                      SizedBox(
+                        width: narrow
+                            ? (constraints.maxWidth - 8) / 2
+                            : (constraints.maxWidth - 16) / 3,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              height: MediaQuery.textScalerOf(
+                                context,
+                              ).scale(40),
+                              child: Text(
+                                label,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ),
+                            Text(
+                              value,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(
+                                    fontWeight:
+                                        label == 'Confirmed' && confirmed
+                                        ? FontWeight.bold
+                                        : null,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+            if (commitmentShortage)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  'Stock shortage affects this date; confirmation paused.',
+                ),
+              ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              shape: const Border(
+                top: BorderSide(color: BakeryColors.divider),
+                bottom: BorderSide(color: BakeryColors.divider),
+              ),
+              collapsedShape: const Border(
+                top: BorderSide(color: BakeryColors.divider),
+                bottom: BorderSide(color: BakeryColors.divider),
+              ),
+              title: const Text('Planning details'),
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    entry.predictionMode == 'COLD_START'
+                        ? 'Cold-start: low-confidence heuristic estimate'
+                        : '${entry.lowConfidence ? 'Low Confidence' : 'Model agreement'}: '
+                              '${entry.confidence!.toStringAsFixed(1)}%',
+                  ),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${confirmed || processed ? 'Maximum when confirmed' : 'Maximum with available ingredients'}: '
+                        '${entry.maxProducible?.toString() ?? 'Unavailable'} units',
+                      ),
+                    ),
+                    const Tooltip(
+                      message: 'Confirmed quantities and earlier recommendations reserve shared stock for planning. Confirmation does not deduct stock.',
+                      child: Icon(Icons.info_outline, size: 18),
+                    ),
+                  ],
+                ),
+                for (final ingredient in entry.ingredientRequirements)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '${ingredient.name}: ${_grams(ingredient.gramsPerUnit)} g/unit',
+                    ),
+                  ),
+              ],
+            ),
+            if (canEdit)
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton(
+                  onPressed: onEdit,
+                  child: Text(
+                    confirmed ? 'Revise Decision' : 'Confirm Production',
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );

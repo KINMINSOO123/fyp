@@ -6,6 +6,8 @@ abstract interface class InventoryAdminGateway {
   Future<List<Map<String, dynamic>>> recipe(String categoryId);
   Future<List<Map<String, dynamic>>> batches(int page);
   Future<void> saveCategory(Map<String, dynamic> data, {String? id});
+  Future<Map<String, dynamic>> categoryLifecycleStatus(String categoryId);
+  Future<void> deleteUnusedCategory(String categoryId);
   Future<void> saveIngredient(Map<String, dynamic> data, {String? id});
   Future<void> replaceRecipe(
     String categoryId,
@@ -59,6 +61,26 @@ class InventoryAdminService implements InventoryAdminGateway {
     } else {
       await _api.patchJson('/api/inventory/categories/$id', data);
     }
+  }
+
+  @override
+  Future<Map<String, dynamic>> categoryLifecycleStatus(
+    String categoryId,
+  ) async {
+    final response = await _api.getJson(
+      '/api/inventory/categories/$categoryId/lifecycle',
+    );
+    final data = response['data'];
+    if (data is! Map<String, dynamic> ||
+        data.values.any((value) => value is! int)) {
+      throw const FormatException('Invalid category dependency status.');
+    }
+    return data;
+  }
+
+  @override
+  Future<void> deleteUnusedCategory(String categoryId) async {
+    await _api.deleteJson('/api/inventory/categories/$categoryId');
   }
 
   @override

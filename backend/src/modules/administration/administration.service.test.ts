@@ -54,11 +54,9 @@ test("T-ADM-AUTO-01 [FR-ADM-01, FR-ADM-02]: validated allowlisted settings prese
   await service.saveBakery("admin", validBakery);
   await service.saveSystem("admin", "prediction.low_confidence_threshold",
     { value: 75 });
-  await service.saveSystem("admin", "prediction.context_rules", { value: rules });
   assert.deepEqual(calls, [
     "bakery:admin:Bakery Two",
     "setting:admin:prediction.low_confidence_threshold",
-    "setting:admin:prediction.context_rules",
   ]);
   await assert.rejects(service.saveBakery("admin", {
     ...validBakery, timezone: "Invalid/Zone" }));
@@ -72,7 +70,7 @@ test("T-ADM-AUTO-01 [FR-ADM-01, FR-ADM-02]: validated allowlisted settings prese
     { value: { ...rules, password: "secret" } }));
   await assert.rejects(service.saveSystem("admin", "prediction.context_rules",
     { value: { ...rules, baseQuantities: {} } }));
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 2);
 });
 
 test("T-ADM-AUTO-02 [FR-ADM-04]: audit filters validate and use 50-row pages", async () => {

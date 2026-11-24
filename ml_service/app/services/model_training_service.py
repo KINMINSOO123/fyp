@@ -7,7 +7,7 @@ from app.services.feature_preparation_service import (
     FEATURE_VERSION,
     FeaturePreparationService,
 )
-from app.services.dataset_manifest_service import DatasetManifestService
+from app.services.dataset_manifest_service import DatasetManifestService, TARGET_DEFINITION
 from app.services.model_artifact_store import ModelArtifactStore, StoredModel
 
 
@@ -59,6 +59,7 @@ class ModelTrainingService:
                     holdout_start=request.holdout_start,
                     training_fingerprint=training_fingerprint,
                     estimator=estimator,
+                    target_definition=TARGET_DEFINITION,
                 ))
                 saved_keys.append(saved.artifact_key)
                 candidates.append({
@@ -83,6 +84,7 @@ class ModelTrainingService:
                 item.context_factors is None for item in ordered[1:]
             ),
             "featureVersion": FEATURE_VERSION,
+            "targetDefinition": TARGET_DEFINITION,
             "trainingFingerprint": training_fingerprint,
             "trainingOrigins": self._origin_counts(training_items),
             "holdoutOrigins": self._origin_counts(holdout_items),

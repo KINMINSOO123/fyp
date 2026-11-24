@@ -47,21 +47,69 @@ class LeftoverRow {
 }
 
 class LeftoverDay {
-  const LeftoverDay({required this.date, required this.items});
+  const LeftoverDay({required this.date, required this.bakeryToday,
+    required this.items, this.nextBoundaryAt});
   final String date;
+  final String bakeryToday;
+  final DateTime? nextBoundaryAt;
   final List<LeftoverRow> items;
+  bool get allocationOpen => date == bakeryToday;
   factory LeftoverDay.fromJson(Map<String, dynamic> json) {
     final items = json['items'];
-    if (json['date'] is! String ||
+    if (json['date'] is! String || json['bakeryToday'] is! String ||
+        (json['nextBoundaryAt'] != null &&
+         (json['nextBoundaryAt'] is! String ||
+          DateTime.tryParse(json['nextBoundaryAt'] as String) == null)) ||
         items is! List ||
         items.any((item) => item is! Map<String, dynamic>)) {
       throw const FormatException('Invalid leftover list.');
     }
     return LeftoverDay(
       date: json['date'] as String,
+      bakeryToday: json['bakeryToday'] as String,
+      nextBoundaryAt: json['nextBoundaryAt'] == null ? null :
+        DateTime.parse(json['nextBoundaryAt'] as String),
       items: items
           .map((item) => LeftoverRow.fromJson(item as Map<String, dynamic>))
           .toList(),
+    );
+  }
+}
+
+class WasteRow {
+  const WasteRow({
+    required this.dailyResultId,
+    required this.quantity,
+    required this.reason,
+    this.notes,
+  });
+  final String dailyResultId;
+  final int quantity;
+  final String reason;
+  final String? notes;
+  factory WasteRow.fromJson(Map<String, dynamic> json) {
+    const labels = {
+      'OVERPRODUCTION': 'Overproduction',
+      'EXPIRED': 'Expired',
+      'QUALITY_ISSUE': 'Quality issue',
+      'DAMAGED': 'Damaged',
+      'OTHER': 'Other',
+      'UNALLOCATED_AT_CUTOFF': 'End-of-day unsold bread',
+    };
+    if (json['dailyResultId'] is! String ||
+        json['quantity'] is! int ||
+        json['quantity'] <= 0) {
+      throw const FormatException('Invalid disposal record.');
+    }
+    final code = json['reasonCode'];
+    final legacy = json['legacyReason'];
+    return WasteRow(
+      dailyResultId: json['dailyResultId'] as String,
+      quantity: json['quantity'] as int,
+      reason: code == null
+          ? (legacy is String ? legacy : 'Legacy / Unclassified')
+          : labels[code] ?? 'Legacy / Unclassified',
+      notes: json['notes'] as String?,
     );
   }
 }

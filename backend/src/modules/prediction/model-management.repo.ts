@@ -7,6 +7,14 @@ import type { EvaluationResponseDto } from "./model-evaluation.dto.js";
 
 export type ModelType = "RANDOM_FOREST" | "LINEAR_REGRESSION";
 export type ModelStatus = "CANDIDATE" | "ACTIVE" | "INACTIVE" | "REJECTED";
+export interface ModelListFilters {
+  categoryId: string | null;
+  status: ModelStatus | null;
+  modelType: ModelType | null;
+  version: number | null;
+  registeredFromUtc: string | null;
+  registeredUntilUtc: string | null;
+}
 
 export interface StoredModelVersion {
   id: string;
@@ -21,6 +29,9 @@ export interface StoredModelVersion {
   trainingFingerprint: string | null;
   trainingGroupId: string | null;
   lifecycleStatus: ModelStatus;
+  modelOrigin?: "STANDARD" | "HISTORICAL_SIMULATION";
+  featureVersion?: number | null;
+  targetDefinition?: string;
 }
 
 interface ModelRow {
@@ -36,9 +47,12 @@ interface ModelRow {
   training_fingerprint: string | null;
   training_group_id: string | null;
   lifecycle_status: ModelStatus;
+  model_origin: "STANDARD" | "HISTORICAL_SIMULATION";
+  feature_version: number | null;
+  target_definition: string;
 }
 
-const modelColumns = "id, version, bread_category_id, model_type, artifact_key, artifact_sha256, training_start, training_end, holdout_start, training_fingerprint, training_group_id, lifecycle_status";
+const modelColumns = "id, version, bread_category_id, model_type, artifact_key, artifact_sha256, training_start, training_end, holdout_start, training_fingerprint, training_group_id, lifecycle_status, model_origin, feature_version, target_definition";
 
 function mapModel(row: ModelRow): StoredModelVersion {
   return {
@@ -54,6 +68,9 @@ function mapModel(row: ModelRow): StoredModelVersion {
     trainingFingerprint: row.training_fingerprint,
     trainingGroupId: row.training_group_id,
     lifecycleStatus: row.lifecycle_status,
+    modelOrigin: row.model_origin,
+    featureVersion: row.feature_version,
+    targetDefinition: row.target_definition,
   };
 }
 
@@ -77,6 +94,7 @@ export interface StoredEvaluation {
   modelVersionId: string;
   mae: number;
   holdoutFingerprint: string;
+  targetDefinition?: string;
 }
 
 export interface ActivationResult {
@@ -110,6 +128,7 @@ export interface ModelEvaluationReview {
   rSquared: number | null;
   sampleCount: number;
   mapeSampleCount: number;
+  targetDefinition?: string;
 }
 
 export interface ModelVersionReview {
@@ -126,16 +145,32 @@ export interface ModelVersionReview {
   holdoutStart: string | null;
   trainingGroupId: string | null;
   featureVersion: number | null;
+  targetDefinition?: string;
   trainingOriginCounts: Record<string, number> | null;
   holdoutOriginCounts: Record<string, number> | null;
   historicalContextDefaultCount: number | null;
   latestEvaluation: ModelEvaluationReview | null;
+  historicalSimulation?: {
+    sourceReference: string; planningDate: string;
+    selectedFromDate: string | null; selectionReason: string | null;
+    comparableActiveMae: number | null;
+  } | null;
 }
 
 export interface TrainingCategory {
   id: string;
   name: string;
   displayOrder: number;
+  eligibleHistoryDays?: number;
+  historyStart?: string | null;
+  historyEnd?: string | null;
+  fitStart?: string | null;
+  fitEnd?: string | null;
+  fitObservationCount?: number;
+  holdoutStart?: string | null;
+  holdoutEnd?: string | null;
+  holdoutObservationCount?: number;
+  originCounts?: Record<string, number>;
 }
 
 interface ModelReviewRow {
@@ -152,9 +187,17 @@ interface ModelReviewRow {
   holdout_start: string | null;
   training_group_id: string | null;
   feature_version: number | null;
+  target_definition: string;
   training_origin_counts: Record<string, number> | null;
   holdout_origin_counts: Record<string, number> | null;
   historical_context_default_count: number | null;
+  model_origin: "STANDARD" | "HISTORICAL_SIMULATION";
+  historical_source_reference: string | null;
+  historical_planning_date: string | null;
+  historical_selected_from_date: string | null;
+  historical_selection_reason: string | null;
+  historical_comparable_active_mae: number | string | null;
+  historical_holdout_fingerprint: string | null;
   model_evaluations: Array<{
     id: string;
     evaluated_at: string;
@@ -169,20 +212,27 @@ interface ModelReviewRow {
     r_squared: number | string | null;
     sample_count: number;
     mape_sample_count: number;
+    target_definition: string;
   }>;
 }
 
 const reviewColumns = `id, version, bread_category_id, model_type,
   lifecycle_status, created_at, activated_at, training_start, training_end,
-  holdout_start, training_group_id, feature_version, training_origin_counts,
-  holdout_origin_counts, historical_context_default_count,
+  holdout_start, training_group_id, feature_version, target_definition, training_origin_counts,
+  holdout_origin_counts, historical_context_default_count, model_origin,
+  historical_source_reference, historical_planning_date,
+  historical_selected_from_date, historical_selection_reason,
+  historical_comparable_active_mae, historical_holdout_fingerprint,
   bread_categories(name),
   model_evaluations(id, evaluated_at, holdout_start, holdout_end,
     holdout_fingerprint, evaluation_label, data_origins, mae, rmse, mape,
-    r_squared, sample_count, mape_sample_count)`;
+    r_squared, sample_count, mape_sample_count, target_definition)`;
 
 function mapReview(row: ModelReviewRow): ModelVersionReview {
-  const latest = row.model_evaluations?.[0];
+  const latest = row.historical_holdout_fingerprint
+    ? row.model_evaluations?.find((item) => item.holdout_fingerprint ===
+        row.historical_holdout_fingerprint)
+    : row.model_evaluations?.[0];
   return {
     id: row.id,
     version: row.version,
@@ -197,6 +247,7 @@ function mapReview(row: ModelReviewRow): ModelVersionReview {
     holdoutStart: row.holdout_start,
     trainingGroupId: row.training_group_id,
     featureVersion: row.feature_version,
+    targetDefinition: row.target_definition,
     trainingOriginCounts: row.training_origin_counts,
     holdoutOriginCounts: row.holdout_origin_counts,
     historicalContextDefaultCount: row.historical_context_default_count,
@@ -214,11 +265,48 @@ function mapReview(row: ModelReviewRow): ModelVersionReview {
       rSquared: latest.r_squared === null ? null : Number(latest.r_squared),
       sampleCount: latest.sample_count,
       mapeSampleCount: latest.mape_sample_count,
+      targetDefinition: latest.target_definition,
+    } : null,
+    historicalSimulation: row.model_origin === "HISTORICAL_SIMULATION" ? {
+      sourceReference: row.historical_source_reference!,
+      planningDate: row.historical_planning_date!,
+      selectedFromDate: row.historical_selected_from_date,
+      selectionReason: row.historical_selection_reason,
+      comparableActiveMae: row.historical_comparable_active_mae === null
+        ? null : Number(row.historical_comparable_active_mae),
     } : null,
   };
 }
 
 export class ModelManagementRepo {
+  async listActiveModelCandidates(): Promise<StoredModelVersion[]> {
+    const [models, categories] = await Promise.all([
+      supabaseAdmin.from("ml_model_versions").select(modelColumns)
+        .eq("lifecycle_status", "ACTIVE")
+        .eq("model_type", "RANDOM_FOREST")
+        .eq("model_origin", "STANDARD"),
+      supabaseAdmin.from("bread_categories").select("id")
+        .eq("is_active", true),
+    ]);
+    if (models.error || categories.error || !models.data || !categories.data) {
+      throw new Error("Unable to load active model registry.");
+    }
+    const activeCategories = new Set(categories.data.map((row) => row.id));
+    return models.data.filter((row) =>
+      activeCategories.has(row.bread_category_id)).map((row) =>
+      mapModel(row as ModelRow));
+  }
+
+  async listBrowseCategories(): Promise<TrainingCategory[]> {
+    const { data, error } = await supabaseAdmin.from("bread_categories")
+      .select("id, name, display_order")
+      .order("display_order", { ascending: true })
+      .order("id", { ascending: true });
+    if (error || !data) throw new Error("Unable to load bread categories.");
+    return data.map((row) => ({ id: row.id, name: row.name,
+      displayOrder: row.display_order }));
+  }
+
   async listTrainingCategories(): Promise<TrainingCategory[]> {
     const { data, error } = await supabaseAdmin.from("bread_categories")
       .select("id, name, display_order").eq("is_active", true)
@@ -231,13 +319,18 @@ export class ModelManagementRepo {
   }
 
   async listModelReviews(
-    categoryId: string | null,
+    filters: ModelListFilters,
     offset: number,
     pageSize: number,
   ): Promise<{ items: ModelVersionReview[]; total: number }> {
     let query = supabaseAdmin.from("ml_model_versions")
       .select(reviewColumns, { count: "exact" });
-    if (categoryId) query = query.eq("bread_category_id", categoryId);
+    if (filters.categoryId) query = query.eq("bread_category_id", filters.categoryId);
+    if (filters.status) query = query.eq("lifecycle_status", filters.status);
+    if (filters.modelType) query = query.eq("model_type", filters.modelType);
+    if (filters.version) query = query.eq("version", filters.version);
+    if (filters.registeredFromUtc) query = query.gte("created_at", filters.registeredFromUtc);
+    if (filters.registeredUntilUtc) query = query.lt("created_at", filters.registeredUntilUtc);
     const { data, count, error } = await query
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
@@ -247,12 +340,12 @@ export class ModelManagementRepo {
       .order("id", {
         referencedTable: "model_evaluations", ascending: false,
       })
-      .limit(1, { referencedTable: "model_evaluations" })
       .range(offset, offset + pageSize - 1);
     if (error || !data || count === null) {
       throw new Error("Unable to load model version history.");
     }
-    return { items: (data as unknown as ModelReviewRow[]).map(mapReview),
+    const rows = data as unknown as ModelReviewRow[];
+    return { items: rows.map(mapReview),
       total: count };
   }
 
@@ -265,15 +358,15 @@ export class ModelManagementRepo {
       .order("id", {
         referencedTable: "model_evaluations", ascending: false,
       })
-      .limit(1, { referencedTable: "model_evaluations" })
       .maybeSingle();
     if (error) throw new Error("Unable to load the model review.");
-    return data ? mapReview(data as unknown as ModelReviewRow) : null;
+    if (!data) return null;
+    return mapReview(data as unknown as ModelReviewRow);
   }
 
   async assertStorageReady(): Promise<void> {
     const { error } = await supabaseAdmin.from("ml_model_versions")
-      .select("training_group_id, holdout_start, training_fingerprint, artifact_sha256, feature_version")
+      .select("training_group_id, holdout_start, training_fingerprint, artifact_sha256, feature_version, model_origin, target_definition")
       .limit(1);
     if (error) {
       throw new AppError(503, "MODEL_SCHEMA_NOT_READY",
@@ -299,7 +392,8 @@ export class ModelManagementRepo {
 
   async findModelById(id: string): Promise<StoredModelVersion | null> {
     const { data, error } = await supabaseAdmin.from("ml_model_versions")
-      .select(modelColumns).eq("id", id).maybeSingle();
+      .select(modelColumns).eq("id", id)
+      .maybeSingle();
     if (error) throw new Error("Unable to load the model version.");
     return data ? mapModel(data as ModelRow) : null;
   }
@@ -316,14 +410,15 @@ export class ModelManagementRepo {
   async findActive(categoryId: string): Promise<StoredModelVersion | null> {
     const { data, error } = await supabaseAdmin.from("ml_model_versions")
       .select(modelColumns).eq("bread_category_id", categoryId)
-      .eq("lifecycle_status", "ACTIVE").maybeSingle();
+      .eq("lifecycle_status", "ACTIVE")
+      .eq("model_origin", "STANDARD").maybeSingle();
     if (error) throw new Error("Unable to load the current model.");
     return data ? mapModel(data as ModelRow) : null;
   }
 
   async findEvaluationById(id: string): Promise<StoredEvaluation | null> {
     const { data, error } = await supabaseAdmin.from("model_evaluations")
-      .select("id, model_version_id, mae, holdout_fingerprint")
+      .select("id, model_version_id, mae, holdout_fingerprint, target_definition")
       .eq("id", id).maybeSingle();
     if (error) throw new Error("Unable to load the model evaluation.");
     return data ? {
@@ -331,6 +426,7 @@ export class ModelManagementRepo {
       modelVersionId: data.model_version_id,
       mae: Number(data.mae),
       holdoutFingerprint: data.holdout_fingerprint,
+      targetDefinition: data.target_definition,
     } : null;
   }
 
@@ -339,7 +435,7 @@ export class ModelManagementRepo {
     fingerprint: string,
   ): Promise<StoredEvaluation | null> {
     const { data, error } = await supabaseAdmin.from("model_evaluations")
-      .select("id, model_version_id, mae, holdout_fingerprint")
+      .select("id, model_version_id, mae, holdout_fingerprint, target_definition")
       .eq("model_version_id", modelVersionId)
       .eq("holdout_fingerprint", fingerprint)
       .order("evaluated_at", { ascending: false })
@@ -350,6 +446,7 @@ export class ModelManagementRepo {
       modelVersionId: data.model_version_id,
       mae: Number(data.mae),
       holdoutFingerprint: data.holdout_fingerprint,
+      targetDefinition: data.target_definition,
     } : null;
   }
 
@@ -360,7 +457,8 @@ export class ModelManagementRepo {
     const { data, error } = await supabaseAdmin.from("model_evaluations")
       .select("id").eq("model_version_id", modelVersionId)
       .gt("holdout_start", trainingEnd).gt("sample_count", 0)
-      .gte("mae", 0).limit(1);
+      .gte("mae", 0).eq("target_definition", "DEMAND_SOLD_PLUS_LOST_V2")
+      .limit(1);
     if (error) throw new Error("Unable to load the retained model evaluation.");
     return data.length > 0;
   }

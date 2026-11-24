@@ -8,6 +8,20 @@ import 'package:fyp/features/pos_simulation/data/pos_simulation_service.dart';
 import 'package:fyp/features/pos_simulation/domain/simulation_result.dart';
 import 'package:fyp/features/pos_simulation/presentation/pos_simulation_screen.dart';
 import 'package:fyp/features/profile/domain/user_profile.dart';
+import 'package:fyp/features/prediction/data/prediction_service.dart';
+import 'package:fyp/features/prediction/domain/daily_prediction.dart';
+
+class _UnusedPredictionGateway implements PredictionGateway {
+  @override
+  Future<NextPredictionState> getNextDayState() async =>
+      const NextPredictionState(targetDate: '2026-11-13', predictions: []);
+  @override
+  Future<List<DailyPrediction>> getByDate(String date) async => [];
+  @override
+  Future<void> generateNextDay() async {}
+  @override
+  Future<void> generateForDate(String date) async {}
+}
 
 class _ConfigGateway implements SimulationConfigurationGateway {
   int importedSaves = 0;
@@ -59,8 +73,12 @@ class _ConfigGateway implements SimulationConfigurationGateway {
 }
 
 class _PosGateway implements PosSimulationGateway {
-  _PosGateway({this.categoryName = 'Wholemeal Bread'});
+  _PosGateway({
+    this.categoryName = 'Wholemeal Bread',
+    this.snapshotOverrides = const {},
+  });
   final String categoryName;
+  final Map<String, dynamic> snapshotOverrides;
   @override
   Future<String> getBakeryToday() async => '2026-11-12';
   @override
@@ -90,6 +108,7 @@ class _PosGateway implements PosSimulationGateway {
               'holidayFactor': 1,
               'weatherFactor': 1,
               'variationPct': 0,
+              ...snapshotOverrides,
             },
             'predictionMode': 'COLD_START',
             'confidence': null,
@@ -117,6 +136,79 @@ class _UnusedPlanningGateway implements RecommendationGateway {
 }
 
 void main() {
+  testWidgets('scenario adjustments preserve missing and separate variation', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: BakeryTheme.light,
+        home: PosSimulationScreen(
+          role: UserRole.bakeryManager,
+          gateway: _PosGateway(
+            snapshotOverrides: {
+              'weatherFactor': 0.95,
+              'monsoonFactor': 1.10,
+              'holiday': null,
+              'holidayFactor': null,
+              'variationPct': -2.27,
+            },
+          ),
+          planningGateway: _UnusedPlanningGateway(),
+          predictionGateway: _UnusedPredictionGateway(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final details = find.text('Scenario details');
+    await tester.scrollUntilVisible(
+      details,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(find.text('-5%'), findsOneWidget);
+    expect(find.text('+10%'), findsOneWidget);
+    expect(find.text('-2.27%'), findsOneWidget);
+    expect(find.text('Unknown'), findsWidgets);
+    expect(find.text('No'), findsNothing);
+  });
+
+  testWidgets('completed categories combine local search and outcome filters', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: BakeryTheme.light,
+        home: PosSimulationScreen(
+          role: UserRole.bakeryManager,
+          gateway: _PosGateway(),
+          planningGateway: _UnusedPlanningGateway(),
+          predictionGateway: _UnusedPredictionGateway(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 1 categories'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'wholeMEAL');
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 1 categories'), findsOneWidget);
+    await tester.tap(find.text('Leftovers'));
+    await tester.pumpAndSettle();
+    expect(find.text('0 of 1 categories'), findsOneWidget);
+    expect(
+      find.text('No bread categories match this search and filter.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Stockout'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 1 categories'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 1 categories'), findsOneWidget);
+  });
+
   testWidgets('T-POS-UI-01 [FR-POS-02]: admin sees saved-baseline setup form', (
     tester,
   ) async {
@@ -135,6 +227,12 @@ void main() {
   testWidgets(
     'T-POS-UI-02 [FR-POS-02]: completed card distinguishes three quantities',
     (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
       await tester.pumpWidget(
         MaterialApp(
           theme: BakeryTheme.light,
@@ -142,6 +240,7 @@ void main() {
             role: UserRole.bakeryManager,
             gateway: _PosGateway(),
             planningGateway: _UnusedPlanningGateway(),
+            predictionGateway: _UnusedPredictionGateway(),
           ),
         ),
       );
@@ -152,11 +251,8 @@ void main() {
       expect(find.text('Units sold'), findsOneWidget);
       expect(find.text('Lost sales'), findsOneWidget);
       expect(find.text('Leftover'), findsOneWidget);
-      expect(
-        find.text('Independent baseline with current weather v3'),
-        findsOneWidget,
-      );
-      final details = find.text('Weather, holiday and scenario details');
+      expect(find.text('INDEPENDENT_CURRENT_WEATHER_V3'), findsNothing);
+      final details = find.text('Scenario details');
       await tester.scrollUntilVisible(
         details,
         300,
@@ -165,8 +261,22 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(details);
       await tester.pumpAndSettle();
-      expect(find.text('Current weather at simulation time'), findsOneWidget);
-      expect(find.text('2026-11-12 11:55'), findsOneWidget);
+      expect(find.text('Weather at run time'), findsOneWidget);
+      expect(find.text('Rain'), findsOneWidget);
+      expect(find.text('12 Nov 2026, 11:55 MYT'), findsOneWidget);
+      final weather = tester.getTopLeft(find.text('Rain'));
+      final timestamp = tester.getTopLeft(find.text('12 Nov 2026, 11:55 MYT'));
+      expect((weather.dx - timestamp.dx).abs(), lessThan(2));
+      expect(timestamp.dy, greaterThan(weather.dy));
+      final baselineLabel = tester.getTopLeft(find.text('Base demand'));
+      final baselineValue = tester.getTopLeft(find.text('30 units').at(1));
+      final heading = tester.getTopLeft(find.text('Baseline and scenario'));
+      expect((baselineLabel.dx - heading.dx).abs(), lessThan(2));
+      expect(baselineValue.dx, greaterThan(baselineLabel.dx + 100));
+      expect((baselineValue.dy - baselineLabel.dy).abs(), lessThan(12));
+      expect(find.text('-0%'), findsNothing);
+      expect(find.text('0%'), findsWidgets);
+      expect(find.text('Source details'), findsOneWidget);
     },
   );
 
@@ -195,12 +305,13 @@ void main() {
                 'Extra Long Wholemeal Bread With Coconut Filling And Topping',
           ),
           planningGateway: _UnusedPlanningGateway(),
+          predictionGateway: _UnusedPredictionGateway(),
         ),
       ),
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    final details = find.text('Weather, holiday and scenario details');
+    final details = find.text('Scenario details');
     await tester.scrollUntilVisible(
       details,
       300,
@@ -211,5 +322,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.textContaining('Extra Long Wholemeal'), findsOneWidget);
+    final baselineLabel = tester.getTopLeft(find.text('Base demand'));
+    final baselineValue = tester.getTopLeft(find.text('30 units').at(1));
+    final heading = tester.getTopLeft(find.text('Baseline and scenario'));
+    expect((baselineLabel.dx - heading.dx).abs(), lessThan(2));
+    expect((baselineValue.dx - baselineLabel.dx).abs(), lessThan(2));
+    expect(baselineValue.dy, greaterThan(baselineLabel.dy));
+    await tester.ensureVisible(find.text('Source details'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Source details'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('INDEPENDENT_CURRENT_WEATHER_V3'), findsOneWidget);
+    final sourceLabel = tester.getTopLeft(find.text('Baseline source'));
+    final sourceValue = tester.getTopLeft(find.text('MANUAL'));
+    expect((sourceValue.dx - sourceLabel.dx).abs(), lessThan(2));
   });
 }

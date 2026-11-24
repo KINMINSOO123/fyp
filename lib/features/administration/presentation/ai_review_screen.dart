@@ -32,6 +32,9 @@ class _RecipeRow {
   String? ingredientId;
   bool useExisting = false;
   bool confirmed = false;
+  bool expanded = true;
+  bool invalid = false;
+  final key = GlobalKey();
   String unit = 'G';
   void dispose() {
     name.dispose();
@@ -59,11 +62,16 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
   final _shelfLife = TextEditingController(text: '24');
   final _price = TextEditingController(text: '0');
   late final List<_RecipeRow> _rows;
+  late final List<_RecipeRow> _ownedRows;
   List<Map<String, dynamic>> _ingredients = [];
   List<Map<String, dynamic>> _categories = [];
   bool _loading = true;
   bool _saving = false;
+  bool _confirming = false;
+  bool _completed = false;
   String? _error;
+  final _breadDetails = ExpansibleController();
+  final _orderField = GlobalKey();
 
   @override
   void initState() {
@@ -73,6 +81,7 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
     _name = TextEditingController(text: widget.draft.name);
     _description = TextEditingController(text: widget.draft.description);
     _rows = widget.draft.recipe.map(_RecipeRow.new).toList();
+    _ownedRows = [..._rows];
     _load();
   }
 
@@ -90,6 +99,7 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
                   row.name.text.trim().toLowerCase()) {
             row.useExisting = true;
             row.ingredientId = item['id'] as String;
+            row.expanded = false;
             break;
           }
         }
@@ -119,14 +129,225 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
     }
   }
 
+  Future<void> _chooseIngredient(
+    _RecipeRow row,
+    List<Map<String, dynamic>> active,
+  ) async {
+    final selected = await showSearch<String?>(
+      context: context,
+      delegate: _IngredientSearch(active),
+    );
+    if (selected != null && mounted) {
+      setState(() => row.ingredientId = selected);
+    }
+  }
+
+  void _removeRow(_RecipeRow row) {
+    final index = _rows.indexOf(row);
+    if (index < 0) return;
+    setState(() => _rows.removeAt(index));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            '${row.name.text.trim().isEmpty ? 'Ingredient' : row.name.text} removed',
+          ),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () {
+              if (mounted && !_rows.contains(row)) {
+                setState(() => _rows.insert(index.clamp(0, _rows.length), row));
+              }
+            },
+          ),
+        ),
+      );
+  }
+
+  void _addRow() {
+    final row = _RecipeRow(
+      const AiRecipeIngredient(
+        name: '',
+        gramsPerBread: 0,
+        availability: 'NOT_IN_INVENTORY',
+        availableGrams: 0,
+      ),
+    );
+    _ownedRows.add(row);
+    setState(() => _rows.add(row));
+  }
+
+  Widget _ingredientCard(_RecipeRow row, List<Map<String, dynamic>> active) {
+    final matched = active.where((item) => item['id'] == row.ingredientId);
+    final title = row.useExisting && matched.isNotEmpty
+        ? matched.first['name'] as String
+        : row.name.text.trim().isEmpty
+        ? 'New ingredient'
+        : row.name.text.trim();
+    return Card(
+      key: ObjectKey(row),
+      child: Padding(
+        key: row.key,
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Remove $title',
+                  onPressed: _saving ? null : () => _removeRow(row),
+                  icon: const Icon(Icons.delete_outline),
+                ),
+              ],
+            ),
+            if (!row.expanded) ...[
+              Text(
+                '${row.grams.text} g per bread · ${row.useExisting ? 'Registered' : 'New'}',
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () => setState(() => row.expanded = true),
+                  icon: const Icon(Icons.edit_outlined),
+                  label: const Text('Edit'),
+                ),
+              ),
+            ] else ...[
+              if (row.invalid)
+                Text(
+                  'Check ingredient selection, grams and confirmations.',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: const Text('Use existing'),
+                    selected: row.useExisting,
+                    onSelected: _saving
+                        ? null
+                        : (_) => setState(() => row.useExisting = true),
+                  ),
+                  ChoiceChip(
+                    label: const Text('Create new'),
+                    selected: !row.useExisting,
+                    onSelected: _saving
+                        ? null
+                        : (_) => setState(() => row.useExisting = false),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (row.useExisting)
+                OutlinedButton.icon(
+                  onPressed: _saving
+                      ? null
+                      : () => _chooseIngredient(row, active),
+                  icon: const Icon(Icons.search),
+                  label: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      matched.isEmpty
+                          ? 'Search registered ingredient'
+                          : matched.first['name'] as String,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                )
+              else ...[
+                TextField(
+                  controller: row.name,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: 'New ingredient name',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: row.unit,
+                  decoration: const InputDecoration(
+                    labelText: 'Reference unit',
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'G', child: Text('G')),
+                    DropdownMenuItem(value: 'KG', child: Text('KG')),
+                  ],
+                  onChanged: _saving
+                      ? null
+                      : (value) => setState(() => row.unit = value ?? 'G'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: row.cost,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Reference unit cost (MYR)',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: row.threshold,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Reorder threshold (g)',
+                  ),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('I confirm this new ingredient'),
+                  value: row.confirmed,
+                  onChanged: _saving
+                      ? null
+                      : (value) =>
+                            setState(() => row.confirmed = value ?? false),
+                ),
+              ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: row.grams,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(labelText: 'Grams per bread'),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => setState(() => row.expanded = false),
+                  child: const Text('Done'),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
+    _breadDetails.dispose();
     _name.dispose();
     _description.dispose();
     _order.dispose();
     _shelfLife.dispose();
     _price.dispose();
-    for (final row in _rows) {
+    for (final row in _ownedRows) {
       row.dispose();
     }
     if (widget.reviewService == null) (_service as AiReviewService).close();
@@ -134,7 +355,7 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
   }
 
   Future<void> _save() async {
-    if (_saving || _loading) return;
+    if (_saving || _confirming || _completed || _loading) return;
     final order = int.tryParse(_order.text.trim());
     final shelfLife = int.tryParse(_shelfLife.text.trim());
     final price = double.tryParse(_price.text.trim());
@@ -144,6 +365,18 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
         price == null ||
         _rows.isEmpty) {
       setState(() => _error = 'Complete the category and recipe fields.');
+      if (order == null || shelfLife == null) {
+        _breadDetails.expand();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final target = _orderField.currentContext;
+          if (target != null) {
+            Scrollable.ensureVisible(
+              target,
+              duration: const Duration(milliseconds: 250),
+            );
+          }
+        });
+      }
       return;
     }
     final recipe = <Map<String, dynamic>>[];
@@ -157,11 +390,23 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
                   row.name.text.trim().isEmpty ||
                   double.tryParse(row.cost.text.trim()) == null ||
                   double.tryParse(row.threshold.text.trim()) == null))) {
-        setState(
-          () => _error = 'Check ingredient selection, grams and confirmations.',
-        );
+        setState(() {
+          _error = 'Check ingredient selection, grams and confirmations.';
+          row.expanded = true;
+          row.invalid = true;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final target = row.key.currentContext;
+          if (target != null) {
+            Scrollable.ensureVisible(
+              target,
+              duration: const Duration(milliseconds: 250),
+            );
+          }
+        });
         return;
       }
+      row.invalid = false;
       recipe.add({
         'ingredientId': row.useExisting ? row.ingredientId : null,
         'newIngredient': row.useExisting
@@ -178,6 +423,7 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
         'gramsPerUnit': grams,
       });
     }
+    setState(() => _confirming = true);
     final approved = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -198,7 +444,9 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
         ],
       ),
     );
-    if (approved != true || !mounted) return;
+    if (!mounted) return;
+    setState(() => _confirming = false);
+    if (approved != true) return;
     setState(() {
       _saving = true;
       _error = null;
@@ -222,7 +470,10 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
       }
       _lastSubmittedBody = encoded;
       await _service.create({'requestId': _id, ...body});
-      if (mounted) Navigator.pop(context, true);
+      if (mounted) {
+        _completed = true;
+        Navigator.pop(context, true);
+      }
     } catch (error) {
       if (mounted) {
         setState(
@@ -232,7 +483,7 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
         );
       }
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted && !_completed) setState(() => _saving = false);
     }
   }
 
@@ -243,14 +494,35 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
         .toList();
     return Scaffold(
       appBar: AppBar(title: const Text('Review & Add Bread')),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: FilledButton(
+            onPressed:
+                _saving ||
+                    _confirming ||
+                    _completed ||
+                    _loading ||
+                    _error != null && _ingredients.isEmpty
+                ? null
+                : _save,
+            child: Text(
+              _saving
+                  ? 'Saving...'
+                  : _confirming
+                  ? 'Reviewing...'
+                  : 'Save bread',
+            ),
+          ),
+        ),
+      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
             const BakeryNotice(
-              'Review and trial bake this AI draft before use. '
-              'Recipe amounts are grams per one bread, even if an ingredient '
-              'reference unit is KG. No stock batches are created.',
+              'AI recipe draft. Review and trial bake before use.',
             ),
             if (_loading) const LinearProgressIndicator(),
             if (_error != null) ...[
@@ -262,23 +534,7 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
               controller: _name,
               decoration: const InputDecoration(labelText: 'Name'),
             ),
-            TextField(
-              controller: _description,
-              maxLines: 2,
-              decoration: const InputDecoration(labelText: 'Description'),
-            ),
-            TextField(
-              controller: _order,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Display order'),
-            ),
-            TextField(
-              controller: _shelfLife,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Shelf life (hours)',
-              ),
-            ),
+            const SizedBox(height: 10),
             TextField(
               controller: _price,
               keyboardType: const TextInputType.numberWithOptions(
@@ -287,6 +543,40 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
               decoration: const InputDecoration(
                 labelText: 'Selling price (MYR)',
               ),
+            ),
+            const SizedBox(height: 10),
+            ExpansionTile(
+              controller: _breadDetails,
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Bread details'),
+              children: [
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _description,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: 'Description'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: _orderField,
+                  controller: _order,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Display order'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _shelfLife,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Shelf life (hours)',
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Recipe amounts are grams per one bread. No stock is created.',
             ),
             if (_categories.any(
               (item) =>
@@ -297,166 +587,67 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
                 'This category name already exists.',
                 kind: BakeryNoticeKind.warning,
               ),
-            const BakerySectionHeader('Recipe · grams per bread'),
-            for (var index = 0; index < _rows.length; index++)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Ingredient ${index + 1}',
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'Remove ingredient',
-                            onPressed: _saving
-                                ? null
-                                : () => setState(
-                                    () => _rows.removeAt(index).dispose(),
-                                  ),
-                            icon: const Icon(Icons.delete_outline),
-                          ),
-                        ],
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          _rows[index].useExisting
-                              ? 'Existing ingredient'
-                              : 'Proposed new ingredient',
-                        ),
-                        value: _rows[index].useExisting,
-                        onChanged: _saving
-                            ? null
-                            : (value) => setState(() {
-                                _rows[index].useExisting = value;
-                                _rows[index].ingredientId = null;
-                              }),
-                      ),
-                      if (_rows[index].useExisting)
-                        DropdownButtonFormField<String>(
-                          initialValue: _rows[index].ingredientId,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Existing active ingredient',
-                          ),
-                          items: active
-                              .map(
-                                (item) => DropdownMenuItem<String>(
-                                  value: item['id'] as String,
-                                  child: Text(
-                                    item['name'] as String,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: _saving
-                              ? null
-                              : (value) => setState(
-                                  () => _rows[index].ingredientId = value,
-                                ),
-                        )
-                      else ...[
-                        TextField(
-                          controller: _rows[index].name,
-                          decoration: const InputDecoration(
-                            labelText: 'New ingredient name',
-                          ),
-                        ),
-                        DropdownButtonFormField<String>(
-                          initialValue: _rows[index].unit,
-                          decoration: const InputDecoration(
-                            labelText: 'Reference unit',
-                          ),
-                          items: const [
-                            DropdownMenuItem(value: 'G', child: Text('G')),
-                            DropdownMenuItem(value: 'KG', child: Text('KG')),
-                          ],
-                          onChanged: _saving
-                              ? null
-                              : (value) => setState(
-                                  () => _rows[index].unit = value ?? 'G',
-                                ),
-                        ),
-                        TextField(
-                          controller: _rows[index].cost,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Reference unit cost (MYR)',
-                          ),
-                        ),
-                        TextField(
-                          controller: _rows[index].threshold,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Reorder threshold (g)',
-                          ),
-                        ),
-                        CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('I confirm this new ingredient'),
-                          value: _rows[index].confirmed,
-                          onChanged: _saving
-                              ? null
-                              : (value) => setState(
-                                  () => _rows[index].confirmed = value ?? false,
-                                ),
-                        ),
-                      ],
-                      TextField(
-                        controller: _rows[index].grams,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: const InputDecoration(
-                          labelText: 'Grams per bread',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+            const BakerySectionHeader('Recipe - grams per bread'),
+            Text(
+              '${_rows.where((row) => row.useExisting).length} registered, '
+              '${_rows.where((row) => !row.useExisting).length} new ingredients',
+            ),
+            const SizedBox(height: 8),
+            for (final row in _rows) _ingredientCard(row, active),
             TextButton.icon(
-              onPressed: _saving || _rows.length >= 15
-                  ? null
-                  : () => setState(
-                      () => _rows.add(
-                        _RecipeRow(
-                          const AiRecipeIngredient(
-                            name: '',
-                            gramsPerBread: 0,
-                            availability: 'NOT_IN_INVENTORY',
-                            availableGrams: 0,
-                          ),
-                        ),
-                      ),
-                    ),
+              onPressed: _saving || _rows.length >= 15 ? null : _addRow,
               icon: const Icon(Icons.add),
               label: const Text('Add ingredient'),
             ),
-            const SizedBox(height: 16),
-            FilledButton(
-              onPressed:
-                  _saving || _loading || _error != null && _ingredients.isEmpty
-                  ? null
-                  : _save,
-              child: Text(_saving ? 'Saving...' : 'Confirm and add bread'),
-            ),
-            if (_saving) const LinearProgressIndicator(),
+            const SizedBox(height: 80),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _IngredientSearch extends SearchDelegate<String?> {
+  _IngredientSearch(this.ingredients);
+  final List<Map<String, dynamic>> ingredients;
+
+  @override
+  String get searchFieldLabel => 'Search registered ingredient';
+
+  @override
+  List<Widget> buildActions(BuildContext context) => [
+    IconButton(
+      tooltip: 'Clear search',
+      icon: const Icon(Icons.clear),
+      onPressed: () => query = '',
+    ),
+  ];
+
+  @override
+  Widget buildLeading(BuildContext context) => IconButton(
+    tooltip: 'Back',
+    icon: const Icon(Icons.arrow_back),
+    onPressed: () => close(context, null),
+  );
+
+  @override
+  Widget buildResults(BuildContext context) => buildSuggestions(context);
+
+  @override
+  Widget buildSuggestions(BuildContext context) {
+    final matches = ingredients.where(
+      (item) => (item['name'] as String).toLowerCase().contains(
+        query.trim().toLowerCase(),
+      ),
+    );
+    return ListView(
+      children: [
+        for (final item in matches)
+          ListTile(
+            title: Text(item['name'] as String),
+            onTap: () => close(context, item['id'] as String),
+          ),
+      ],
     );
   }
 }

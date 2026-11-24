@@ -14,6 +14,8 @@ function service() {
     async listIngredients() { return []; },
     async listRecipes() { return []; },
     async listBatches() { return { items: [], page: 1, pageSize: 50, total: 0 }; },
+    async categoryLifecycleStatus() { return {}; },
+    async deleteUnusedCategory() { return {}; },
     async mutate(actorId, action, payload) {
       calls.push({ actor: actorId, action, payload });
       return { id: category, action };
@@ -25,7 +27,7 @@ function service() {
 test("T-INV-AUTO-09 [FR-INV-01, NFR-DAT-01]: category and ingredient mutations accept only exact validated fields", async () => {
   const { instance, calls } = service();
   await instance.saveCategory(actor, {
-    name: "Wholemeal", description: null, displayOrder: 1,
+    requestId: actor, name: "Wholemeal", description: null, displayOrder: 1,
     shelfLifeHours: 24, sellingPrice: 5.5, isActive: false,
   });
   assert.equal(calls[0]?.action, "CREATE_CATEGORY");
@@ -42,6 +44,21 @@ test("T-INV-AUTO-09 [FR-INV-01, NFR-DAT-01]: category and ingredient mutations a
     actorUserId: actor,
   }), (error) => error instanceof AppError && error.code === "VALIDATION_ERROR");
   assert.equal(calls.length, 2);
+});
+
+test("new category creation forwards one validated retry key", async () => {
+  const { instance, calls } = service();
+  const input = { requestId: actor, name: "Wholemeal", description: null,
+    displayOrder: 1, shelfLifeHours: 24, sellingPrice: 5.5,
+    isActive: false };
+  await instance.saveCategory(actor, input);
+  assert.equal(calls[0]?.payload.requestId, actor);
+  const { requestId: _requestId, ...withoutRetryKey } = input;
+  await assert.rejects(instance.saveCategory(actor, withoutRetryKey),
+    (error) => error instanceof AppError && error.code === "VALIDATION_ERROR");
+  await assert.rejects(instance.saveCategory(actor,
+    { ...input, requestId: "bad" }),
+  (error) => error instanceof AppError && error.code === "VALIDATION_ERROR");
 });
 
 test("T-INV-AUTO-10 [FR-INV-01, NFR-DAT-01]: recipe replacement rejects duplicates and nonpositive grams", async () => {
@@ -92,6 +109,8 @@ test("T-RST-04 [FR-INV-02, EXT-RST-04]: linked receipt delegates once to atomic 
     async listIngredients() { return []; },
     async listRecipes() { return []; },
     async listBatches() { return { items: [], page: 1, pageSize: 50, total: 0 }; },
+    async categoryLifecycleStatus() { return {}; },
+    async deleteUnusedCategory() { return {}; },
     async mutate() { throw new Error("Standalone stock increment must not run."); },
   }, { async receiveLinked(...args) {
     calls.push(args);

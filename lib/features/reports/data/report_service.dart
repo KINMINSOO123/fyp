@@ -31,6 +31,15 @@ class ReportService implements ReportGateway {
     return BakeryReport.fromJson(response['data'] as Map<String, dynamic>);
   }
 
+  Future<TodayTaskSet> getTodayActions() async {
+    final response = await _apiClient.getJson('/api/reports/today-actions');
+    final data = response['data'];
+    if (data is! Map<String, dynamic>) {
+      throw const FormatException('Invalid today actions response.');
+    }
+    return TodayTaskSet.fromJson(data);
+  }
+
   @override
   Future<List<ReportCategory>> categories() async {
     final response = await _apiClient.getJson('/api/reports/categories');

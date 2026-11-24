@@ -5,6 +5,8 @@ from uuid import UUID
 from app.schemas.prediction import SelectedObservationDto
 from app.services.feature_preparation_service import FEATURE_VERSION
 
+TARGET_DEFINITION = "DEMAND_SOLD_PLUS_LOST_V2"
+
 
 class DatasetManifestService:
     """Make dataset identity depend on dates, targets, origins and feature inputs."""
@@ -21,6 +23,7 @@ class DatasetManifestService:
         return DatasetManifestService.digest({
             "breadCategoryId": str(category_id),
             "featureVersion": FEATURE_VERSION,
+            "targetDefinition": TARGET_DEFINITION,
             "observations": DatasetManifestService.observations(items),
         })
 

@@ -8,7 +8,7 @@ import type { EventPublisher } from "../notifications/event-hooks.js";
 export class LeftoverManagementController {
   constructor(private readonly service: Pick<LeftoverManagementService,
     "list" | "recommendation" | "donate" | "recordWaste" |
-    "advanceDonation" | "listDonations" | "listCharities"> =
+    "advanceDonation" | "listDonations" | "listCharities" | "listWaste"> =
       new LeftoverManagementService(),
     private readonly notifications: EventPublisher = new NotificationEventService()) {}
 
@@ -29,9 +29,9 @@ export class LeftoverManagementController {
     const result = await this.service.donate(req.auth.userId, req.body);
     const donationId = (result as { allocationId?: unknown })?.allocationId;
     if (typeof donationId === "string") await publishBestEffort(this.notifications, [{
-      type: "DONATION_STATUS", severity: "INFO", title: "Donation pending",
-      message: "A manager confirmed a donation allocation.",
-      eventKey: `donation-status:${donationId}:PENDING`,
+      type: "DONATION_STATUS", severity: "INFO", title: "Donation completed",
+      message: "A manager confirmed the donation handover.",
+      eventKey: `donation-status:${donationId}:COMPLETED`,
       relatedEntityType: "donations", relatedEntityId: donationId,
     }]);
     res.status(201).json({ data: result });
@@ -39,6 +39,9 @@ export class LeftoverManagementController {
   recordWaste: RequestHandler = async (req, res): Promise<void> => {
     if (!req.auth) throw new AppError(401, "UNAUTHENTICATED", "Please sign in.");
     res.status(201).json({ data: await this.service.recordWaste(req.auth.userId, req.body) });
+  };
+  listWaste: RequestHandler = async (req, res): Promise<void> => {
+    res.json({ data: await this.service.listWaste(req.query) });
   };
   listDonations: RequestHandler = async (req, res): Promise<void> => {
     res.json({ data: await this.service.listDonations(req.query) });

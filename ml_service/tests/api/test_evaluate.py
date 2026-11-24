@@ -26,6 +26,7 @@ def observations(count: int = 30) -> list[dict]:
             "breadCategoryId": CATEGORY,
             "salesDate": (TARGET - timedelta(days=count - index)).isoformat(),
             "unitsSold": 0 if index >= 24 else 10 + index,
+            "lostSales": 0 if origin == "SIMULATION_GENERATED" else None,
             "dataOrigin": origin,
             "sourceDailyResultId": str(UUID(int=500 + index))
                 if origin == "SIMULATION_GENERATED" else None,
@@ -89,6 +90,23 @@ def test_t_dp_eval_04_same_later_holdout_and_simulation_label(monkeypatch, tmp_p
         assert all(item["rSquared"] is None for item in result["results"])
         assert all(item["mae"] >= 0 for item in result["results"])
         assert all(len(item["predictions"]) == 6 for item in result["results"])
+
+        demand_rows = [dict(item) for item in rows]
+        for item in demand_rows[-6:]:
+            item["lostSales"] = 20
+        demand_result = client.post(
+            "/evaluate",
+            json=evaluation_request(demand_rows, trained.json()["candidates"]),
+            headers=HEADERS,
+        )
+        assert demand_result.status_code == 200, demand_result.text
+        for score in demand_result.json()["results"]:
+            predictions = [row["predictedUnitsSold"] for row in score["predictions"]]
+            assert score["mae"] == sum(abs(20 - value) for value in predictions) / 6
+            assert score["mapeSampleCount"] == 6
+        assert demand_result.json()["holdoutManifest"]["targetDefinition"] == (
+            "DEMAND_SOLD_PLUS_LOST_V2"
+        )
 
         # A changed test actual changes dataset identity; equal dates are insufficient.
         changed = evaluation_request(rows, trained.json()["candidates"])

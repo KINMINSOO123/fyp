@@ -20,7 +20,94 @@ class _ReviewGateway implements AiReviewGateway {
   }
 }
 
+class _LongNameGateway extends _ReviewGateway {
+  @override
+  Future<Map<String, dynamic>> catalogue() async => {
+    'categories': <Map<String, dynamic>>[],
+    'ingredients': [
+      {
+        'id': 'flour-1',
+        'name': 'Premium Extra Fine Whole Grain Bakery Flour',
+        'isActive': true,
+        'unit': 'KG',
+      },
+    ],
+  };
+}
+
 void main() {
+  testWidgets(
+    'compact ingredient keeps edits after undo on a narrow keyboard layout',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 220);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      final gateway = _LongNameGateway();
+      const draft = AiBreadSuggestion(
+        name: 'Pandan Bun',
+        description: 'Soft bun',
+        reason: 'Fits the bakery',
+        recipe: [
+          AiRecipeIngredient(
+            name: 'Premium Extra Fine Whole Grain Bakery Flour',
+            gramsPerBread: 0.6,
+            availability: 'AVAILABLE',
+            availableGrams: 500,
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.3)),
+            child: child!,
+          ),
+          home: AiReviewScreen(draft: draft, reviewService: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Edit'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.drag(find.byType(ListView).first, const Offset(0, -220));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.widgetWithText(TextField, 'Grams per bread'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.drag(find.byType(ListView).first, const Offset(0, -180));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Grams per bread'),
+        '0.75',
+      );
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('0.75 g per bread'), findsOneWidget);
+      await tester.tap(
+        find.byTooltip('Remove Premium Extra Fine Whole Grain Bakery Flour'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('0.75 g per bread'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'review reuses existing ingredient and requires new confirmation',
     (tester) async {
@@ -54,14 +141,23 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Existing ingredient'), findsOneWidget);
+      expect(find.text('1 registered, 1 new ingredients'), findsOneWidget);
       expect(find.textContaining('grams per one bread'), findsOneWidget);
       await tester.scrollUntilVisible(
-        find.text('Proposed new ingredient'),
+        find.text('I confirm this new ingredient'),
         250,
         scrollable: find.byType(Scrollable).first,
       );
-      expect(find.text('Proposed new ingredient'), findsOneWidget);
+      expect(find.text('Create new'), findsWidgets);
+      expect(find.text('I confirm this new ingredient'), findsOneWidget);
+      await tester.tap(find.text('Save bread'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Check ingredient selection, grams and confirmations.'),
+        findsWidgets,
+      );
+      expect(find.text('I confirm this new ingredient'), findsOneWidget);
+      expect(tester.takeException(), isNull);
       expect(gateway.saved, isNull);
     },
   );

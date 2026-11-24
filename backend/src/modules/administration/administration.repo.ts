@@ -29,8 +29,7 @@ export class AdministrationRepo {
   async systemSettings(): Promise<SystemSetting[]> {
     const { data, error } = await supabaseAdmin.from("system_settings")
       .select("setting_key,setting_value,data_type,description,updated_by,updated_at")
-      .in("setting_key", ["prediction.low_confidence_threshold",
-        "prediction.context_rules"])
+      .in("setting_key", ["prediction.low_confidence_threshold"])
       .order("setting_key", { ascending: true });
     if (error || !data) throw new AppError(503, "SETTINGS_UNAVAILABLE",
       "Unable to load system settings.");

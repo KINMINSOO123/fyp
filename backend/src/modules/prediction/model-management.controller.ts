@@ -8,7 +8,7 @@ import type { EventPublisher } from "../notifications/event-hooks.js";
 export class ModelManagementController {
   constructor(
     private readonly service: Pick<ModelManagementService,
-      "listTrainingCategories" | "listModels" | "getModelDetails" | "trainCandidates" |
+      "activeModelSummary" | "listBrowseCategories" | "listTrainingCategories" | "listModels" | "getModelDetails" | "trainCandidates" |
       "evaluateCandidate" | "activateCandidate" |
       "restorePreviousModel"> = new ModelManagementService(),
     private readonly notifications: EventPublisher = new NotificationEventService(),
@@ -27,6 +27,20 @@ export class ModelManagementController {
       throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
     }
     res.json({ data: await this.service.listTrainingCategories() });
+  };
+
+  browseCategories: RequestHandler = async (req, res): Promise<void> => {
+    if (!req.auth) {
+      throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
+    }
+    res.json({ data: await this.service.listBrowseCategories() });
+  };
+
+  activeSummary: RequestHandler = async (req, res): Promise<void> => {
+    if (!req.auth) {
+      throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
+    }
+    res.json({ data: await this.service.activeModelSummary() });
   };
 
   list: RequestHandler = async (req, res): Promise<void> => {

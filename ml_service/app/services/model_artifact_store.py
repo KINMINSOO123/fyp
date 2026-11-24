@@ -12,7 +12,9 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
 from sklearn.utils.validation import check_is_fitted
 
-from app.services.feature_preparation_service import FEATURE_NAMES, FEATURE_VERSION
+from app.services.feature_preparation_service import (
+    FEATURE_NAMES, FEATURE_VERSION, LEGACY_FEATURE_NAMES,
+)
 from app.services.prediction_mode_service import ActiveModelReference
 
 
@@ -30,6 +32,7 @@ class StoredModel:
     holdout_start: date
     training_fingerprint: str
     estimator: Estimator
+    target_definition: str = "UNITS_SOLD_V1"
 
 
 @dataclass(frozen=True)
@@ -116,8 +119,13 @@ class ModelArtifactStore:
     @staticmethod
     def _valid_bundle(bundle: StoredModel) -> bool:
         if (
-            bundle.feature_version != FEATURE_VERSION
-            or bundle.feature_names != FEATURE_NAMES
+            (bundle.feature_version, bundle.feature_names) not in (
+                (1, LEGACY_FEATURE_NAMES), (FEATURE_VERSION, FEATURE_NAMES)
+            )
+            or getattr(bundle, "target_definition", "UNITS_SOLD_V1") != (
+                "UNITS_SOLD_V1" if bundle.feature_version == 1
+                else "DEMAND_SOLD_PLUS_LOST_V2"
+            )
             or len(bundle.training_fingerprint) != 64
             or any(char not in "0123456789abcdef" for char in bundle.training_fingerprint)
             or bundle.training_end >= bundle.holdout_start

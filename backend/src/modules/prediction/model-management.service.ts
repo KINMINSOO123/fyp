@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { AppError } from "../../shared/AppError.js";
 import type { FastApiMlClient } from "./fast-api-ml.client.js";
 import type { EvaluationInputDto } from "./model-evaluation.dto.js";
-import type { ModelManagementRepo, StoredModelVersion } from "./model-management.repo.js";
+import type { ModelListFilters, ModelManagementRepo, ModelStatus, ModelType, StoredModelVersion, TrainingCategory } from "./model-management.repo.js";
 import type { PredictionHistoryService } from "./prediction-history.service.js";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type ModelRepo = Pick<ModelManagementRepo,
-  "assertStorageReady" | "listTrainingCategories" | "listModelReviews" | "findModelReviewById" |
+  "assertStorageReady" | "listActiveModelCandidates" | "listBrowseCategories" | "listTrainingCategories" | "listModelReviews" | "findModelReviewById" |
   "getBakeryTimezone" | "isActiveCategory" | "findModelById" |
   "findBaseline" | "findActive" | "findEvaluationById" | "findComparableEvaluation" |
   "hasValidEvaluation" | "createCandidates" | "recordEvaluations" |
@@ -23,6 +23,36 @@ function bakeryDate(now: Date, timezone: string): string {
   }).formatToParts(now);
   const read = (type: string) => parts.find((part) => part.type === type)?.value;
   return `${read("year")}-${read("month")}-${read("day")}`;
+}
+
+function validDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function nextDate(date: string): string {
+  return new Date(Date.parse(`${date}T00:00:00.000Z`) + 86_400_000)
+    .toISOString().slice(0, 10);
+}
+
+// Convert a bakery-local midnight to UTC. `created_at` is a registration
+// timestamp, not the historical training-data end date.
+export function bakeryMidnightUtc(date: string, timezone: string): string {
+  const target = Date.parse(`${date}T00:00:00.000Z`);
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  let instant = target;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const parts = formatter.formatToParts(new Date(instant));
+    const part = (type: string) => Number(parts.find((item) => item.type === type)?.value);
+    const displayed = Date.UTC(part("year"), part("month") - 1, part("day"),
+      part("hour"), part("minute"), part("second"));
+    instant += target - displayed;
+  }
+  return new Date(instant).toISOString();
 }
 
 export class ModelManagementService {
@@ -43,6 +73,54 @@ export class ModelManagementService {
     return this.providedHistory ?? new (
       await import("./prediction-history.service.js")
     ).PredictionHistoryService();
+  }
+
+  async listBrowseCategories() {
+    return (await this.repo()).listBrowseCategories();
+  }
+
+  async activeModelSummary() {
+    const repo = await this.repo();
+    await repo.assertStorageReady();
+    const timezone = await repo.getBakeryTimezone();
+    const targetDate = nextDate(bakeryDate(this.now(), timezone));
+    const candidates = await repo.listActiveModelCandidates();
+    const ids = new Set<string>();
+    for (const model of candidates) {
+      if (ids.has(model.breadCategoryId)) {
+        throw new Error("Duplicate active Random Forest models for a category.");
+      }
+      ids.add(model.breadCategoryId);
+    }
+    const verifiable = candidates.filter((model) =>
+      model.artifactSha256 && model.artifactKey && model.trainingEnd &&
+      model.featureVersion === 2 &&
+      model.targetDefinition === "DEMAND_SOLD_PLUS_LOST_V2" &&
+      model.trainingEnd < targetDate);
+    if (verifiable.length === 0) {
+      return { activeModelCount: 0, usableCategoryIds: [] as string[] };
+    }
+    const history = await this.history();
+    const ml = await this.ml();
+    const usable = await Promise.all(verifiable.map(async (model) => {
+      const [selected, artifact] = await Promise.all([
+        history.loadSelected(model.breadCategoryId, targetDate),
+        ml.validateModelArtifact({
+          contractVersion: 1,
+          modelVersionId: model.id,
+          breadCategoryId: model.breadCategoryId,
+          lifecycleStatus: "ACTIVE",
+          artifactKey: model.artifactKey,
+          artifactSha256: model.artifactSha256!,
+        }),
+      ]);
+      return selected.distinctDayCount >= 30 && artifact.valid &&
+        artifact.featureVersion === 2 &&
+        artifact.trainingEnd === model.trainingEnd
+        ? model.breadCategoryId : null;
+    }));
+    const usableCategoryIds = usable.filter((id): id is string => id !== null);
+    return { activeModelCount: usableCategoryIds.length, usableCategoryIds };
   }
 
   private async ml(): Promise<MlAdapter> {
@@ -67,14 +145,48 @@ export class ModelManagementService {
       artifactSha256: model.artifactSha256,
     });
     if (!artifact.valid || artifact.trainingEnd !== model.trainingEnd ||
-        artifact.featureVersion !== 1) {
+        artifact.featureVersion !== model.featureVersion) {
       throw new AppError(409, "MODEL_ARTIFACT_INVALID",
         "The selected model artifact is missing or invalid.");
     }
   }
 
-  async listTrainingCategories() {
-    return (await this.repo()).listTrainingCategories();
+  async listTrainingCategories(): Promise<TrainingCategory[]> {
+    const repo = await this.repo();
+    const today = bakeryDate(this.now(), await repo.getBakeryTimezone());
+    const categories = await repo.listTrainingCategories();
+    const historyReader = await this.history();
+    return Promise.all(categories.map(async (category) => {
+      const history = await historyReader.loadSelected(category.id, today);
+      const observations = history.observations;
+      const holdoutCount = observations.length >= 30
+        ? Math.ceil(observations.length * 0.2) : 0;
+      const fit = holdoutCount > 0
+        ? observations.slice(0, -holdoutCount) : [];
+      const holdout = holdoutCount > 0
+        ? observations.slice(-holdoutCount) : [];
+      const countOrigins = (items: typeof observations) => ({
+        ACTUAL_TRANSACTION: items.filter((row) =>
+          row.dataOrigin === "ACTUAL_TRANSACTION").length,
+        IMPORTED_HISTORICAL: items.filter((row) =>
+          row.dataOrigin === "IMPORTED_HISTORICAL").length,
+        SIMULATION_GENERATED: items.filter((row) =>
+          row.dataOrigin === "SIMULATION_GENERATED").length,
+      });
+      return {
+        ...category,
+        eligibleHistoryDays: history.distinctDayCount,
+        historyStart: observations[0]?.salesDate ?? null,
+        historyEnd: observations.at(-1)?.salesDate ?? null,
+        fitStart: fit[0]?.salesDate ?? null,
+        fitEnd: fit.at(-1)?.salesDate ?? null,
+        fitObservationCount: fit.length,
+        holdoutStart: holdout[0]?.salesDate ?? null,
+        holdoutEnd: holdout.at(-1)?.salesDate ?? null,
+        holdoutObservationCount: holdout.length,
+        originCounts: countOrigins(observations),
+      };
+    }));
   }
 
   async listModels(input: unknown) {
@@ -83,7 +195,8 @@ export class ModelManagementService {
     }
     const query = input as Record<string, unknown>;
     if (Object.keys(query).some((key) =>
-      !["breadCategoryId", "page", "pageSize"].includes(key))) {
+      !["breadCategoryId", "page", "pageSize", "lifecycleStatus", "modelType",
+        "version", "dateFrom", "dateTo"].includes(key))) {
       throw new AppError(400, "VALIDATION_ERROR", "Unknown model-list filter.");
     }
     const categoryId = query.breadCategoryId;
@@ -109,13 +222,50 @@ export class ModelManagementService {
       throw new AppError(400, "VALIDATION_ERROR",
         "Model-list pageSize must be at most 50 and page must be in range.");
     }
+    const statusValues = ["CANDIDATE", "ACTIVE", "INACTIVE", "REJECTED"];
+    const typeValues = ["RANDOM_FOREST", "LINEAR_REGRESSION"];
+    if (query.lifecycleStatus !== undefined && !statusValues.includes(query.lifecycleStatus as string) ||
+        query.modelType !== undefined && !typeValues.includes(query.modelType as string)) {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid model-list filter value.");
+    }
+    let version: number | null = null;
+    if (query.version !== undefined) {
+      if (typeof query.version !== "string" || !/^[1-9]\d*$/.test(query.version) ||
+          !Number.isSafeInteger(Number(query.version))) {
+        throw new AppError(400, "VALIDATION_ERROR", "A valid version number is required.");
+      }
+      version = Number(query.version);
+    }
+    if (query.dateFrom !== undefined && !validDate(query.dateFrom) ||
+        query.dateTo !== undefined && !validDate(query.dateTo) ||
+        typeof query.dateFrom === "string" && typeof query.dateTo === "string" &&
+          query.dateFrom > query.dateTo) {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid model-list date range.");
+    }
     const repo = await this.repo();
     await repo.assertStorageReady();
+    const timezone = await repo.getBakeryTimezone();
+    const filters: ModelListFilters = {
+      categoryId: typeof categoryId === "string" ? categoryId : null,
+      status: (query.lifecycleStatus as ModelStatus | undefined) ?? null,
+      modelType: (query.modelType as ModelType | undefined) ?? null,
+      version,
+      registeredFromUtc: timezone && typeof query.dateFrom === "string"
+        ? bakeryMidnightUtc(query.dateFrom, timezone) : null,
+      registeredUntilUtc: timezone && typeof query.dateTo === "string"
+        ? bakeryMidnightUtc(nextDate(query.dateTo), timezone) : null,
+    };
     const { items, total } = await repo.listModelReviews(
-      typeof categoryId === "string" ? categoryId : null,
+      filters,
       (page - 1) * pageSize, pageSize,
     );
-    return { items, page, pageSize, total };
+    const displayTime = new Intl.DateTimeFormat("en-GB", {
+      timeZone: timezone, day: "2-digit", month: "short", year: "numeric",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    });
+    return { items: items.map((item) => ({ ...item,
+      registeredBakeryDateTime: `${displayTime.format(new Date(item.createdAt))} (${timezone})`,
+    })), page, pageSize, total };
   }
 
   async getModelDetails(modelVersionId: string) {
@@ -189,6 +339,8 @@ export class ModelManagementService {
     }
     if (candidate.modelType !== "RANDOM_FOREST" ||
         candidate.lifecycleStatus !== "CANDIDATE" ||
+        candidate.targetDefinition !== "DEMAND_SOLD_PLUS_LOST_V2" ||
+        candidate.featureVersion !== 2 ||
         !candidate.trainingGroupId || !candidate.holdoutStart ||
         !candidate.trainingFingerprint) {
       throw new AppError(409, "MODEL_NOT_EVALUABLE",
@@ -196,6 +348,8 @@ export class ModelManagementService {
     }
     const baseline = await repo.findBaseline(candidate.trainingGroupId);
     if (!baseline || baseline.lifecycleStatus !== "CANDIDATE" ||
+        baseline.targetDefinition !== "DEMAND_SOLD_PLUS_LOST_V2" ||
+        baseline.featureVersion !== 2 ||
         baseline.breadCategoryId !== candidate.breadCategoryId ||
         baseline.trainingFingerprint !== candidate.trainingFingerprint) {
       throw new AppError(409, "BASELINE_NOT_EVALUABLE",
@@ -284,14 +438,21 @@ export class ModelManagementService {
     if (!candidate) {
       throw new AppError(404, "MODEL_NOT_FOUND", "The candidate model was not found.");
     }
+    if (candidate.modelOrigin === "HISTORICAL_SIMULATION") {
+      throw new AppError(409, "HISTORICAL_MODEL_NOT_ACTIVATABLE",
+        "A historical simulation model cannot be activated for current operations.");
+    }
     if (candidate.lifecycleStatus !== "CANDIDATE" ||
         candidate.modelType !== "RANDOM_FOREST" ||
+        candidate.targetDefinition !== "DEMAND_SOLD_PLUS_LOST_V2" ||
+        candidate.featureVersion !== 2 ||
         !candidate.artifactSha256 || !candidate.holdoutStart) {
       throw new AppError(409, "MODEL_NOT_ACTIVATABLE",
         "A retained Random Forest candidate is required.");
     }
     const candidateEvaluation = await repo.findEvaluationById(input.evaluationId);
     if (!candidateEvaluation || candidateEvaluation.modelVersionId !== candidateId ||
+        candidateEvaluation.targetDefinition !== "DEMAND_SOLD_PLUS_LOST_V2" ||
         !Number.isFinite(candidateEvaluation.mae)) {
       throw new AppError(409, "CANDIDATE_EVALUATION_MISSING",
         "A valid evaluation of this candidate is required.");
@@ -300,7 +461,9 @@ export class ModelManagementService {
     const activeEvaluation = active
       ? await repo.findComparableEvaluation(active.id, candidateEvaluation.holdoutFingerprint)
       : null;
-    if (active && (!activeEvaluation || !Number.isFinite(activeEvaluation.mae))) {
+    if (active && (!activeEvaluation ||
+        activeEvaluation.targetDefinition !== "DEMAND_SOLD_PLUS_LOST_V2" ||
+        !Number.isFinite(activeEvaluation.mae))) {
       throw new AppError(409, "ACTIVE_EVALUATION_MISSING",
         "Evaluate the current model on the same holdout first.");
     }
@@ -339,8 +502,14 @@ export class ModelManagementService {
     if (!previous) {
       throw new AppError(404, "MODEL_NOT_FOUND", "The previous model was not found.");
     }
+    if (previous.modelOrigin === "HISTORICAL_SIMULATION") {
+      throw new AppError(409, "HISTORICAL_MODEL_NOT_RESTORABLE",
+        "A historical simulation model cannot be restored for current operations.");
+    }
     if (previous.lifecycleStatus !== "INACTIVE" ||
         previous.modelType !== "RANDOM_FOREST" ||
+        previous.targetDefinition !== "DEMAND_SOLD_PLUS_LOST_V2" ||
+        previous.featureVersion !== 2 ||
         !previous.artifactSha256 || !previous.holdoutStart) {
       throw new AppError(409, "MODEL_NOT_RESTORABLE",
         "A retained, previously active Random Forest model is required.");

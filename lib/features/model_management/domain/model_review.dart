@@ -7,10 +7,26 @@ class TrainingCategory {
     required this.id,
     required this.name,
     required this.displayOrder,
+    this.eligibleHistoryDays,
+    this.historyStart,
+    this.historyEnd,
+    this.fitStart,
+    this.fitEnd,
+    this.fitObservationCount,
+    this.holdoutStart,
+    this.holdoutEnd,
+    this.holdoutObservationCount,
+    this.originCounts,
   });
   final String id;
   final String name;
   final int displayOrder;
+  final int? eligibleHistoryDays;
+  final String? historyStart, historyEnd, fitStart, fitEnd;
+  final int? fitObservationCount;
+  final String? holdoutStart, holdoutEnd;
+  final int? holdoutObservationCount;
+  final Map<String, int>? originCounts;
 
   factory TrainingCategory.fromJson(Map<String, dynamic> json) {
     if (json['id'] is! String ||
@@ -22,6 +38,18 @@ class TrainingCategory {
       id: json['id'] as String,
       name: json['name'] as String,
       displayOrder: json['displayOrder'] as int,
+      eligibleHistoryDays: json['eligibleHistoryDays'] as int?,
+      historyStart: json['historyStart'] as String?,
+      historyEnd: json['historyEnd'] as String?,
+      fitStart: json['fitStart'] as String?,
+      fitEnd: json['fitEnd'] as String?,
+      fitObservationCount: json['fitObservationCount'] as int?,
+      holdoutStart: json['holdoutStart'] as String?,
+      holdoutEnd: json['holdoutEnd'] as String?,
+      holdoutObservationCount: json['holdoutObservationCount'] as int?,
+      originCounts: (json['originCounts'] as Map<String, dynamic>?)?.map(
+        (key, value) => MapEntry(key, value as int),
+      ),
     );
   }
 }
@@ -40,6 +68,7 @@ class ModelEvaluationReview {
     required this.rSquared,
     required this.sampleCount,
     required this.mapeSampleCount,
+    this.targetDefinition = 'UNITS_SOLD_V1',
   });
 
   final String id;
@@ -54,6 +83,7 @@ class ModelEvaluationReview {
   final double? rSquared;
   final int sampleCount;
   final int mapeSampleCount;
+  final String targetDefinition;
 
   factory ModelEvaluationReview.fromJson(Map<String, dynamic> json) {
     final origins = json['dataOrigins'];
@@ -100,6 +130,7 @@ class ModelEvaluationReview {
       rSquared: rSquared,
       sampleCount: json['sampleCount'] as int,
       mapeSampleCount: json['mapeSampleCount'] as int,
+      targetDefinition: json['targetDefinition'] as String? ?? 'UNITS_SOLD_V1',
     );
   }
 }
@@ -112,6 +143,8 @@ class ModelVersionReview {
     required this.breadCategoryName,
     required this.modelType,
     required this.lifecycleStatus,
+    this.createdAt,
+    this.registeredBakeryDateTime,
     required this.trainingStart,
     required this.trainingEnd,
     required this.holdoutStart,
@@ -119,6 +152,11 @@ class ModelVersionReview {
     required this.trainingOriginCounts,
     required this.holdoutOriginCounts,
     required this.latestEvaluation,
+    this.targetDefinition = 'UNITS_SOLD_V1',
+    this.historicalSourceReference,
+    this.historicalPlanningDate,
+    this.historicalSelectedFromDate,
+    this.historicalSelectionReason,
   });
 
   final String id;
@@ -127,6 +165,8 @@ class ModelVersionReview {
   final String breadCategoryName;
   final ModelType modelType;
   final ModelStatus lifecycleStatus;
+  final String? createdAt;
+  final String? registeredBakeryDateTime;
   final String trainingStart;
   final String trainingEnd;
   final String? holdoutStart;
@@ -134,13 +174,21 @@ class ModelVersionReview {
   final Map<String, int>? trainingOriginCounts;
   final Map<String, int>? holdoutOriginCounts;
   final ModelEvaluationReview? latestEvaluation;
+  final String targetDefinition;
+  final String? historicalSourceReference;
+  final String? historicalPlanningDate;
+  final String? historicalSelectedFromDate;
+  final String? historicalSelectionReason;
+  bool get isHistoricalSimulationModel => historicalSourceReference != null;
 
   bool get isRandomForestCandidate =>
       modelType == ModelType.randomForest &&
-      lifecycleStatus == ModelStatus.candidate;
+      lifecycleStatus == ModelStatus.candidate &&
+      !isHistoricalSimulationModel;
   bool get isRestorableType =>
       modelType == ModelType.randomForest &&
-      lifecycleStatus == ModelStatus.inactive;
+      lifecycleStatus == ModelStatus.inactive &&
+      !isHistoricalSimulationModel;
 
   factory ModelVersionReview.fromJson(Map<String, dynamic> json) {
     if (json['id'] is! String ||
@@ -151,7 +199,10 @@ class ModelVersionReview {
         json['trainingEnd'] is! String ||
         (json['holdoutStart'] != null && json['holdoutStart'] is! String) ||
         (json['trainingGroupId'] != null &&
-            json['trainingGroupId'] is! String)) {
+            json['trainingGroupId'] is! String) ||
+        (json['createdAt'] != null && json['createdAt'] is! String) ||
+        (json['registeredBakeryDateTime'] != null &&
+            json['registeredBakeryDateTime'] is! String)) {
       throw const FormatException('Invalid model version.');
     }
     final type = switch (json['modelType']) {
@@ -176,6 +227,10 @@ class ModelVersionReview {
     }
 
     final evaluation = json['latestEvaluation'];
+    final historical = json['historicalSimulation'];
+    if (historical != null && historical is! Map<String, dynamic>) {
+      throw const FormatException('Invalid historical model provenance.');
+    }
     if (evaluation != null && evaluation is! Map<String, dynamic>) {
       throw const FormatException('Invalid latest evaluation.');
     }
@@ -186,6 +241,8 @@ class ModelVersionReview {
       breadCategoryName: json['breadCategoryName'] as String,
       modelType: type,
       lifecycleStatus: status,
+      createdAt: json['createdAt'] as String?,
+      registeredBakeryDateTime: json['registeredBakeryDateTime'] as String?,
       trainingStart: json['trainingStart'] as String,
       trainingEnd: json['trainingEnd'] as String,
       holdoutStart: json['holdoutStart'] as String?,
@@ -195,6 +252,15 @@ class ModelVersionReview {
       latestEvaluation: evaluation == null
           ? null
           : ModelEvaluationReview.fromJson(evaluation),
+      targetDefinition: json['targetDefinition'] as String? ?? 'UNITS_SOLD_V1',
+      historicalSourceReference: historical == null
+          ? null : historical['sourceReference'] as String,
+      historicalPlanningDate: historical == null
+          ? null : historical['planningDate'] as String,
+      historicalSelectedFromDate: historical == null
+          ? null : historical['selectedFromDate'] as String?,
+      historicalSelectionReason: historical == null
+          ? null : historical['selectionReason'] as String?,
     );
   }
 }

@@ -8,6 +8,11 @@ import type { PredictionRepo } from "./prediction.repo.js";
 import type { WeatherService } from "./weather.service.js";
 import type { MalaysiaHolidayCheck } from "./malaysia-holiday.client.js";
 import type { KlHolidayService } from "./kl-holiday.service.js";
+import type { CurrentWeatherClient, CurrentWeather } from
+  "../pos-simulation/current-weather.client.js";
+
+// This is the backend fallback only. Simulation baseline is a separate setting.
+export const COLD_START_FALLBACK_UNITS = 20;
 
 type DataRepo = Pick<PredictionRepo,
   "getBakeryTimezone" | "listActiveCategories" | "listActiveModels" |
@@ -32,6 +37,13 @@ function tomorrowInBakery(now: Date, timezone: string): string {
   return next.toISOString().slice(0, 10);
 }
 
+function todayInBakery(now: Date, timezone: string): string {
+  const tomorrow = tomorrowInBakery(now, timezone);
+  const today = new Date(`${tomorrow}T00:00:00.000Z`);
+  today.setUTCDate(today.getUTCDate() - 1);
+  return today.toISOString().slice(0, 10);
+}
+
 export class PredictionOrchestrationService {
   constructor(
     private readonly providedRepo?: DataRepo,
@@ -40,6 +52,7 @@ export class PredictionOrchestrationService {
     private readonly now: () => Date = () => new Date(),
     private readonly providedWeather?: Pick<WeatherService, "cacheNextDay">,
     private readonly providedHoliday?: Pick<KlHolidayService, "ensure">,
+    private readonly providedCurrentWeather?: Pick<CurrentWeatherClient, "get">,
   ) {}
 
   private async repo(): Promise<DataRepo> {
@@ -74,10 +87,12 @@ export class PredictionOrchestrationService {
     }
     const repo = await this.repo();
     const timezone = await repo.getBakeryTimezone();
-    const targetDate = tomorrowInBakery(this.now(), timezone);
-    if (requested !== undefined && requested !== targetDate) {
+    const tomorrow = tomorrowInBakery(this.now(), timezone);
+    const today = todayInBakery(this.now(), timezone);
+    const targetDate = requested ?? tomorrow;
+    if (targetDate !== tomorrow && targetDate !== today) {
       throw new AppError(400, "INVALID_PREDICTION_DATE",
-        "Generate predictions for the next bakery date.");
+        "Generate predictions only for today or tomorrow in the bakery timezone.");
     }
     const [categories, activeModels, initialContext, alreadyStored] = await Promise.all([
       repo.listActiveCategories(), repo.listActiveModels(),
@@ -85,14 +100,14 @@ export class PredictionOrchestrationService {
     ]);
     if (alreadyStored) {
       throw new AppError(409, "PREDICTION_ALREADY_EXISTS",
-        "Predictions for the next bakery date already exist.");
+        "Predictions for this bakery date already exist.");
     }
     if (categories.length === 0) {
       throw new AppError(409, "NO_ACTIVE_CATEGORIES",
         "Ask the System Administrator to configure an active bread category.");
     }
     let context = initialContext;
-    if (!context.weather) {
+    if (!context.weather && targetDate === tomorrow) {
       const weather = this.providedWeather ?? new (await import(
         "./weather.service.js")).WeatherService();
       try {
@@ -109,6 +124,16 @@ export class PredictionOrchestrationService {
         "The model confidence threshold is not configured.");
     }
     const rules = parsePredictionRules(context.rules);
+    let currentWeather: CurrentWeather | null = null;
+    if (targetDate === today && !context.weather) {
+      try {
+        const client = this.providedCurrentWeather ?? new (await import(
+          "../pos-simulation/current-weather.client.js")).CurrentWeatherClient();
+        currentWeather = await client.get();
+      } catch {
+        // The explicit configured fallback remains subject to context validation.
+      }
+    }
     let apiHoliday: MalaysiaHolidayCheck | null = null;
     const stateCode = process.env.BAKERY_HOLIDAY_STATE?.trim().toUpperCase();
     if (stateCode && stateCode !== "KUL") throw new AppError(409,
@@ -122,7 +147,10 @@ export class PredictionOrchestrationService {
         "KL holiday coverage needs refreshing; retry after the provider is available.");
     }
     const resolved = resolvePredictionContext(
-      targetDate, { ...rules, calendarVerifiedThrough: null },
+      targetDate, { ...rules, calendarVerifiedThrough: null,
+        weatherFallbackFactor: currentWeather
+          ? rules.weatherFactors[currentWeather.condition]
+          : rules.weatherFallbackFactor },
       context.weather, context.calendarEvents, apiHoliday,
     );
     const modelsByCategory = new Map(activeModels.map((model) =>
@@ -134,11 +162,13 @@ export class PredictionOrchestrationService {
       const selected = histories[index];
       if (!selected) throw new Error("Selected history is missing.");
       const active = modelsByCategory.get(category.id);
-      const configuredBaseQuantity = rules.baseQuantities[category.id] ?? null;
-      if (selected.distinctDayCount === 0 && configuredBaseQuantity === null) {
-        throw new AppError(409, "PREDICTION_CONFIG_INCOMPLETE",
-          `A cold-start base quantity is required for ${category.name}.`);
+      if (active && selected.distinctDayCount >= 30 &&
+          (active.featureVersion === 1 ||
+            active.targetDefinition === "UNITS_SOLD_V1")) {
+        throw new AppError(409, "MODEL_TARGET_UPGRADE_REQUIRED",
+          `${category.name} still has a sales-target active model. Train, evaluate and activate a demand-target model before generating demand predictions.`);
       }
+      const configuredBaseQuantity = COLD_START_FALLBACK_UNITS;
       return buildPredictionCategoryInput(selected, {
         breadCategoryId: category.id,
         targetDate,
@@ -167,10 +197,13 @@ export class PredictionOrchestrationService {
         calendarEventIds: resolved.calendarEventIds,
         contextSnapshot: {
           contractVersion: 1,
+          targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2",
+          forecastHorizon: targetDate === today ? "SAME_DAY" : "NEXT_DAY",
           factors: resolved.factors,
           confidenceThreshold: threshold,
-          weatherSource: resolved.weatherSource,
-          weatherCondition: context.weather?.condition ?? null,
+          weatherSource: currentWeather ? "CURRENT_WEATHER" : resolved.weatherSource,
+          weatherCondition: currentWeather?.condition ?? context.weather?.condition ?? null,
+          ...(currentWeather ? { currentWeather } : {}),
           calendarSource: resolved.calendarSource,
           ...(apiHoliday ? { holidayApi: apiHoliday } : {}),
           calendarEventIds: resolved.calendarEventIds,

@@ -15,6 +15,7 @@ def _observation(index: int, factors: dict | None) -> SelectedObservationDto:
         "breadCategoryId": str(UUID(int=1)),
         "salesDate": (date(2026, 10, 1) + timedelta(days=index)).isoformat(),
         "unitsSold": 10 + index,
+        "lostSales": 0 if factors else None,
         "dataOrigin": "SIMULATION_GENERATED" if factors else "IMPORTED_HISTORICAL",
         "sourceDailyResultId": str(UUID(int=100 + index)) if factors else None,
         "externalSourceReference": None if factors else f"import-{index}",
@@ -59,7 +60,7 @@ def test_t_dp_hctx_05_default_count_and_fingerprint_include_saved_context(tmp_pa
     service = ModelTrainingService(ModelArtifactStore(tmp_path))
     saved = service.train_candidates(request)
     assert saved["historicalContextDefaultCount"] == 27
-    assert saved["featureVersion"] == 1
+    assert saved["featureVersion"] == 2
     neutral = request.model_copy(update={
         "observations": [_observation(index, None) for index in range(30)],
         "rf_model_version_id": UUID(int=202),

@@ -21,6 +21,7 @@ def request() -> dict:
             "breadCategoryId": CATEGORY,
             "salesDate": "2026-11-03",
             "unitsSold": 0,
+            "lostSales": 0,
             "dataOrigin": "SIMULATION_GENERATED",
             "sourceDailyResultId": RESULT,
             "externalSourceReference": None,

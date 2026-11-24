@@ -1,9 +1,9 @@
 from collections.abc import Callable
 
-from app.schemas.prediction import PredictionCategoryInput
+from app.schemas.prediction import PredictionCategoryInput, PreviewInput
 from app.services.cold_start_service import ColdStartService
 from app.services.confidence_service import ConfidenceService
-from app.services.feature_preparation_service import FeaturePreparationService
+from app.services.feature_preparation_service import FEATURE_VERSION, FeaturePreparationService
 from app.services.model_artifact_store import ModelArtifactStore
 from app.services.prediction_mode_service import (
     ActiveModelReference,
@@ -56,7 +56,9 @@ class PredictionService:
             if active_model is None:
                 raise ModelInferenceNotReady()
             bundle = self.store.load_random_forest(active_model)
-            if bundle is None or bundle.training_end >= request.target_date:
+            if bundle is None or bundle.training_end >= request.target_date or (
+                bundle.feature_version != FEATURE_VERSION
+            ):
                 raise ModelInferenceNotReady()
             features = FeaturePreparationService.for_date(
                 request.target_date, request.observations, request.factors
@@ -80,7 +82,7 @@ class PredictionService:
             }
 
         result = ColdStartService.calculate(
-            units_sold_observations=[item.units_sold for item in request.observations],
+            units_sold_observations=[item.demand_units for item in request.observations],
             configured_base_quantity=request.configured_base_quantity,
             weekday_factor=request.factors.weekday_factor,
             monsoon_factor=request.factors.monsoon_factor,
@@ -101,3 +103,44 @@ class PredictionService:
             "baseDemand": result.base_demand,
             "baseSource": result.base_source,
         }
+
+    def preview(self, request: PreviewInput) -> list[dict]:
+        from app.services.prediction_mode_service import ActiveModelReference
+        category = request.category
+        first = self.predict_category(category)
+        results = [first]
+        projected = [(request.steps[0].target_date, first["predictedUnitsSold"])]
+        if first["predictionMode"] == "MODEL":
+            model = category.active_model
+            assert model is not None
+            reference = ActiveModelReference(
+                model_version_id=str(model.model_version_id),
+                bread_category_id=str(model.bread_category_id),
+                model_type=model.model_type, lifecycle_status=model.lifecycle_status,
+                artifact_key=model.artifact_key)
+            bundle = self.store.load_random_forest(reference)
+            if bundle is None or bundle.feature_version != FEATURE_VERSION:
+                raise ModelInferenceNotReady()
+        for step in request.steps[1:]:
+            if first["predictionMode"] == "MODEL":
+                features = FeaturePreparationService.for_preview_date(
+                    step.target_date, category.observations, projected, step.factors)
+                agreement = ConfidenceService.calculate(
+                    [float(tree.predict([features])[0])
+                     for tree in bundle.estimator.estimators_],
+                    category.confidence_threshold)
+                value = agreement.predicted_units_sold
+                result = {"targetDate": step.target_date, "predictionMode": "MODEL",
+                          "predictedUnitsSold": value,
+                          "modelVersionId": model.model_version_id}
+            else:
+                base = first["baseDemand"]
+                f = step.factors
+                value = max(0, round(base * f.weekday_factor * f.monsoon_factor *
+                                     f.weather_factor * f.holiday_factor))
+                result = {"targetDate": step.target_date,
+                          "predictionMode": "COLD_START", "predictedUnitsSold": value,
+                          "modelVersionId": None}
+            results.append(result)
+            projected.append((step.target_date, value))
+        return results

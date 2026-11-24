@@ -69,12 +69,32 @@ function validManifest(
   holdout: Observation[],
 ): value is Record<string, unknown> {
   if (!isRecord(value) || value.breadCategoryId !== request.breadCategoryId ||
-      value.holdoutStart !== request.holdoutStart || value.featureVersion !== 1 ||
+      value.holdoutStart !== request.holdoutStart || value.featureVersion !== 2 ||
+      value.targetDefinition !== "DEMAND_SOLD_PLUS_LOST_V2" ||
       typeof value.featureHistoryFingerprint !== "string" ||
       !/^[0-9a-f]{64}$/.test(value.featureHistoryFingerprint) ||
       !sameArray(value.priorObservationIds, earlier.map((row) => row.id)) ||
       !Array.isArray(value.holdoutRows) ||
-      value.holdoutRows.length !== holdout.length) return false;
+      value.holdoutRows.length !== holdout.length ||
+      !Array.isArray(value.historicalMeanDemandBaseline) ||
+      value.historicalMeanDemandBaseline.length !== holdout.length) return false;
+  const ordered = [...earlier, ...holdout];
+  const baseline = holdout.map((row) => {
+    const prior = ordered.filter((item) => item.salesDate < row.salesDate);
+    if (!prior.length) return null;
+    return Math.round(prior.reduce((sum, item) =>
+      sum + item.unitsSold + (item.lostSales ?? 0), 0) / prior.length);
+  });
+  const actual = holdout.map((row) => row.unitsSold + (row.lostSales ?? 0));
+  const errors = actual.map((units, index) => units - (baseline[index] ?? 0));
+  if (baseline.some((item) => item === null) ||
+      !close(value.historicalMeanDemandMae,
+        errors.reduce((sum, error) => sum + Math.abs(error), 0) / errors.length) ||
+      !close(value.historicalMeanDemandRmse,
+        Math.sqrt(errors.reduce((sum, error) => sum + error ** 2, 0) / errors.length)) ||
+      !value.historicalMeanDemandBaseline.every((raw: unknown, index: number) =>
+        isRecord(raw) && raw.salesDate === holdout[index]?.salesDate &&
+        raw.predictedDemand === baseline[index])) return false;
   return value.holdoutRows.every((raw: unknown, index: number) => {
     const expected = holdout[index];
     if (!isRecord(raw) || !expected) return false;
@@ -91,6 +111,7 @@ function validManifest(
       raw.breadCategoryId === expected.breadCategoryId &&
       raw.salesDate === expected.salesDate &&
       raw.unitsSold === expected.unitsSold &&
+      raw.lostSales === (expected.lostSales ?? null) &&
       raw.dataOrigin === expected.dataOrigin &&
       raw.sourceDailyResultId === expected.sourceDailyResultId &&
       raw.externalSourceReference === expected.externalSourceReference &&
@@ -113,7 +134,7 @@ function validMetrics(
         (row.predictedUnitsSold as number) < 0) return false;
     predicted.push(row.predictedUnitsSold as number);
   }
-  const actual = holdout.map((row) => row.unitsSold);
+  const actual = holdout.map((row) => row.unitsSold + (row.lostSales ?? 0));
   const errors = actual.map((value, index) => value - (predicted[index] ?? 0));
   const mae = errors.reduce((sum, error) => sum + Math.abs(error), 0) / actual.length;
   const squared = errors.reduce((sum, error) => sum + error * error, 0);

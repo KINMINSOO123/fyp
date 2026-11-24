@@ -13,6 +13,8 @@ const first: StoredReportRow = {
   salesPredictionError: -20,
   revenue: 8, ingredientCost: 11, grossProfit: -3,
   evaluationUnitsSold: 75, evaluationDataOrigin: "IMPORTED_HISTORICAL",
+  simulationMethod: "INDEPENDENT_CURRENT_WEATHER_V3",
+  forecastHorizon: "NEXT_DAY",
 };
 const second: StoredReportRow = {
   ...first, dailyResultId: "result-2", breadCategoryId: "category-2",
@@ -22,13 +24,16 @@ const second: StoredReportRow = {
   donated: 0, wasted: 0, remainingUnallocated: 0,
   salesPredictionError: 0, revenue: 0, ingredientCost: 0, grossProfit: 0,
   evaluationUnitsSold: 0, evaluationDataOrigin: "SIMULATION_GENERATED",
+  simulationMethod: "SYNTHETIC_HISTORICAL_REPLAY_V1",
+  forecastHorizon: "NEXT_DAY",
 };
 const filters = { period: "DAY" as const, fromDate: "2026-11-09",
   toDate: "2026-11-09", breadCategoryId: null };
 
 test("T-RPT-AUTO-01 [FR-RPT-01, FR-RPT-04, FR-RPT-05]: aggregates at result grain and keeps signed/error/null semantics", () => {
   const report = buildReport(filters, "Asia/Kuala_Lumpur",
-    "2026-11-09T00:00:00.000Z", [first, second]);
+    "2026-11-09T00:00:00.000Z", [first,
+      { ...second, forecastHorizon: "SAME_DAY" }], new Map([["result-1", 10]]));
   assert.equal(report.totals.resultCount, 2);
   assert.equal(report.totals.salesPredictionError, -20);
   assert.equal(report.totals.leftover, 40);
@@ -43,15 +48,20 @@ test("T-RPT-AUTO-01 [FR-RPT-01, FR-RPT-04, FR-RPT-05]: aggregates at result grai
   assert.equal(report.rows[1]?.leftoverRatePct, null);
   assert.equal(report.rows[1]?.salesFulfilmentPct, null);
   assert.equal(report.rows[1]?.grossProfitMarginPct, null);
-  const empty = buildReport(filters, "Asia/Kuala_Lumpur", "now", []);
+  const empty = buildReport(filters, "Asia/Kuala_Lumpur", "now", [], new Map());
   assert.equal(empty.totals.grossProfitMarginPct, null);
 });
 
 test("T-RPT-AUTO-02 [FR-RPT-02, FR-RPT-03]: date, week and category filters reach one read model", async () => {
   const calls: Array<[string, string, string | null]> = [];
+  const selectedResultIds: string[][] = [];
   const service = new ReportService({
     async getBakeryTimezone() { return "Asia/Kuala_Lumpur"; },
     async categories() { return []; },
+    async completedDonations() { return new Map([["result-1", 10]]); },
+    async todayAllocationEligibility() { return new Set<string>(); },
+    async disposalReasonsByResult(ids) { selectedResultIds.push(ids); return [{ dailyResultId: "result-1",
+      reasonCode: "LEGACY_UNCLASSIFIED", quantity: 5 }]; },
     async list(from, to, category) {
       calls.push([from, to, category]);
       return [first];
@@ -63,6 +73,7 @@ test("T-RPT-AUTO-02 [FR-RPT-02, FR-RPT-03]: date, week and category filters reac
   assert.deepEqual(report.filters, { period: "WEEK", fromDate: "2026-11-02",
     toDate: "2026-11-08", breadCategoryId: category });
   assert.deepEqual(calls, [["2026-11-02", "2026-11-08", category]]);
+  assert.deepEqual(selectedResultIds, [["result-1"]]);
   await service.get({ period: "CUSTOM", fromDate: "2026-11-01",
     toDate: "2026-11-09" });
   assert.deepEqual(calls[1], ["2026-11-01", "2026-11-09", null]);
@@ -79,9 +90,117 @@ test("T-RPT-AUTO-02 [FR-RPT-02, FR-RPT-03]: date, week and category filters reac
   assert.equal(calls.length, 2);
 });
 
+test("today actions ignore historical filters and disappear after allocation", async () => {
+  const calls: Array<[string, string, string | null]> = [];
+  let remaining = 25;
+  const today = "2026-11-23";
+  const service = new ReportService({
+    async getBakeryTimezone() { return "Asia/Kuala_Lumpur"; },
+    async categories() { return []; },
+    async list(from, to, category) {
+      calls.push([from, to, category]);
+      return from === today ? [{ ...first, date: today,
+        dailyResultId: "result-today", donated: 35 - remaining,
+        remainingUnallocated: remaining }] : [first];
+    },
+    async completedDonations(ids) {
+      return new Map(ids.map((id) => [id,
+        id === "result-today" ? 35 - remaining : 10]));
+    },
+    async disposalReasonsByResult(ids) { return ids.map((id) => ({
+      dailyResultId: id, reasonCode: "OTHER", quantity: 5,
+    })); },
+    async todayAllocationEligibility() {
+      return new Set([first.breadCategoryId]);
+    },
+  }, () => new Date("2026-11-22T17:00:00Z"));
+  const query = { period: "DAY", date: "2026-11-09",
+    breadCategoryId: "12345678-1234-4123-8123-123456789abc" };
+  const historical = await service.get(query);
+  assert.equal(historical.filters.fromDate, "2026-11-09");
+  const before = await service.todayActions();
+  assert.equal(before.date, today);
+  assert.equal(before.actions.find((action) =>
+    action.kind === "ALLOCATION")?.affectedUnits, 25);
+  remaining = 0;
+  const after = await service.todayActions();
+  assert.equal(after.actions.some((action) =>
+    action.kind === "ALLOCATION"), false);
+  assert.deepEqual(calls, [
+    ["2026-11-09", "2026-11-09", query.breadCategoryId],
+    [today, today, null],
+    [today, today, null],
+  ]);
+});
+
+test("today action lookup failure cannot turn into a false empty task list", async () => {
+  const service = new ReportService({
+    async getBakeryTimezone() { return "Asia/Kuala_Lumpur"; },
+    async categories() { return []; },
+    async list(from) {
+      if (from === "2026-11-23") throw new Error("current-day lookup failed");
+      return [first];
+    },
+    async completedDonations() { return new Map([["result-1", 10]]); },
+    async disposalReasonsByResult() { return [{ dailyResultId: "result-1",
+      reasonCode: "OTHER", quantity: 5 }]; },
+    async todayAllocationEligibility() { throw new Error("not reached"); },
+  }, () => new Date("2026-11-22T17:00:00Z"));
+  const report = await service.get({ date: "2026-11-09" });
+  assert.equal(report.totals.resultCount, 1);
+  await assert.rejects(service.todayActions(), /current-day lookup failed/);
+});
+
+test("today tasks switch at Kuala Lumpur midnight", async () => {
+  let now = new Date("2026-11-22T15:59:59Z");
+  const queried: string[] = [];
+  const service = new ReportService({
+    async getBakeryTimezone() { return "Asia/Kuala_Lumpur"; },
+    async categories() { return []; },
+    async list(from) { queried.push(from); return []; },
+    async completedDonations() { return new Map(); },
+    async disposalReasonsByResult() { return []; },
+    async todayAllocationEligibility() { return new Set<string>(); },
+  }, () => now);
+  const before = await service.todayActions();
+  assert.equal(before.date, "2026-11-22");
+  assert.equal(before.status, "NO_COMPLETED_RESULTS");
+  assert.ok(Date.parse(before.nextBoundaryAt!) >= Date.parse("2026-11-22T16:00:00Z"));
+  assert.ok(Date.parse(before.nextBoundaryAt!) < Date.parse("2026-11-22T16:00:01Z"));
+  now = new Date("2026-11-22T16:00:01Z");
+  const after = await service.todayActions();
+  assert.equal(after.date, "2026-11-23");
+  assert.deepEqual(queried, ["2026-11-22", "2026-11-23"]);
+});
+
+test("disposal reasons sum quantities using the selected report filters", async () => {
+  const calls: Array<[string, string, string | null]> = [];
+  const service = new ReportService({
+    async getBakeryTimezone() { return "Asia/Kuala_Lumpur"; },
+    async categories() { return []; },
+    async completedDonations() { return new Map([["result-1", 10]]); },
+    async todayAllocationEligibility() { return new Set<string>(); },
+    async disposalReasonsByResult() { return [{ dailyResultId: "result-1",
+      reasonCode: "LEGACY_UNCLASSIFIED", quantity: 5 }]; },
+    async list() { return [first]; },
+    async disposalByReason(from, to, category) {
+      calls.push([from, to, category]);
+      return [{ reasonCode: "LEGACY_UNCLASSIFIED", quantity: 2 },
+        { reasonCode: "EXPIRED", quantity: 3 }];
+    },
+  }, () => new Date("2026-11-09T06:00:00Z"));
+  const report = await service.get({ period: "DAY", date: "2026-11-09" });
+  assert.deepEqual(calls, [["2026-11-09", "2026-11-09", null]]);
+  assert.deepEqual(report.disposalByReason.map((item) => [item.label, item.quantity]),
+    [["Legacy / Unclassified", 2], ["Expired", 3]]);
+  assert.equal(report.disposalByReason.reduce((sum, item) => sum + item.quantity, 0),
+    report.totals.wasted);
+});
+
 test("T-RPT-AUTO-03 [FR-RPT-06, NFR-ACC-07]: CSV/PDF use same values and label simulated records", () => {
   const report = buildReport(filters, "Asia/Kuala_Lumpur",
-    "2026-11-09T00:00:00.000Z", [first, second]);
+    "2026-11-09T00:00:00.000Z", [first,
+      { ...second, forecastHorizon: "SAME_DAY" }], new Map([["result-1", 10]]));
   const exporter = new ReportExportAdapter();
   const csv = exporter.render(report, "CSV");
   const pdf = exporter.render(report, "PDF");
@@ -89,10 +208,13 @@ test("T-RPT-AUTO-03 [FR-RPT-06, NFR-ACC-07]: CSV/PDF use same values and label s
   assert.match(csv.bytes.toString("utf8"), /"Bread, butter"/);
   assert.match(csv.bytes.toString("utf8"), /SIMULATION_GENERATED/);
   assert.match(csv.bytes.toString("utf8"), /IMPORTED_HISTORICAL/);
+  assert.match(csv.bytes.toString("utf8"), /forecast_horizon/);
+  assert.match(csv.bytes.toString("utf8"), /"SAME_DAY"/);
   assert.match(csv.bytes.toString("utf8"), /Not Applicable/);
   assert.match(csv.bytes.toString("utf8"), /"-3"/);
   assert.match(pdf.bytes.toString("latin1"), /^%PDF-1\.4/);
   assert.match(pdf.bytes.toString("latin1"), /SIMULATED DATA/);
+  assert.match(pdf.bytes.toString("latin1"), /SAME_DAY/);
   assert.match(pdf.bytes.toString("latin1"), /Gross profit RM -3\.00/);
   assert.match(pdf.bytes.toString("latin1"), /%%EOF/);
   const body = pdf.bytes.toString("latin1");
@@ -102,7 +224,30 @@ test("T-RPT-AUTO-03 [FR-RPT-06, NFR-ACC-07]: CSV/PDF use same values and label s
     ...row, dailyResultId: `result-${index}`,
   }));
   const paged = exporter.render(buildReport(filters, "Asia/Kuala_Lumpur",
-    "2026-11-09T00:00:00.000Z", many), "PDF");
+    "2026-11-09T00:00:00.000Z", many, new Map(many.map((row) =>
+      [row.dailyResultId, 10]))), "PDF");
   assert.ok((paged.bytes.toString("latin1").match(/\/Type \/Page \/Parent/g) ??
     []).length > 1);
+});
+
+test("waste trend keeps surplus after handover and separates unfinished donations", () => {
+  const example: StoredReportRow = { ...first, produced: 100, unitsSold: 80,
+    leftover: 20, donated: 15, wasted: 5, remainingUnallocated: 0,
+    estimatedDemand: 90, salesPredictionError: -20 };
+  const complete = buildReport(filters, "Asia/Kuala_Lumpur", "now",
+    [example], new Map([["result-1", 15]]));
+  assert.equal(complete.rows[0]?.leftover, 20);
+  assert.equal(complete.rows[0]?.completedDonated, 15);
+  assert.equal(complete.rows[0]?.wasted, 5);
+  assert.equal(complete.rows[0]?.trendToAllocate, 0);
+
+  const pending = buildReport(filters, "Asia/Kuala_Lumpur", "now",
+    [example], new Map([["result-1", 10]]));
+  assert.equal(pending.rows[0]?.completedDonated, 10);
+  assert.equal(pending.rows[0]?.unfinishedDonationUnits, 5);
+  assert.equal(pending.rows[0]?.trendToAllocate, 5);
+  assert.throws(() => buildReport(filters, "Asia/Kuala_Lumpur", "now",
+    [example], new Map([["result-1", 16]])), /do not reconcile/);
+  assert.throws(() => buildReport(filters, "Asia/Kuala_Lumpur", "now",
+    [example, example], new Map([["result-1", 15]])), /Duplicate completed result/);
 });

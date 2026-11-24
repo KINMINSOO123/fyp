@@ -10,8 +10,8 @@ import '../../prediction/presentation/prediction_screen.dart';
 import '../../model_management/presentation/model_list_screen.dart';
 import '../../inventory/presentation/production_planning_screen.dart';
 import '../../inventory/presentation/inventory_admin_screen.dart';
+import '../../inventory/presentation/stock_expiry_screen.dart';
 import '../../inventory/presentation/restock_admin_screen.dart';
-import '../../inventory/presentation/manager_restock_screen.dart';
 import '../../user_administration/presentation/user_list_screen.dart';
 import '../../pos_simulation/presentation/pos_simulation_screen.dart';
 import '../../pos_simulation/data/pos_simulation_service.dart';
@@ -19,12 +19,14 @@ import '../../leftovers/presentation/leftover_management_screen.dart';
 import '../../leftovers/presentation/charity_partners_screen.dart';
 import '../../reports/presentation/reports_screen.dart';
 import '../../notifications/presentation/notifications_screen.dart';
-import '../../notifications/presentation/pending_actions_panel.dart';
 import '../../notifications/data/push_registration_manager.dart';
 import '../../administration/presentation/settings_screen.dart';
 import '../../administration/presentation/audit_screen.dart';
 import '../../administration/presentation/calendar_screen.dart';
 import '../../administration/presentation/ai_suggestions_screen.dart';
+import 'manager_overview.dart';
+import 'manager_more_screen.dart';
+import 'admin_overview.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -46,8 +48,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? _bakeryToday;
   bool _dateLoading = true;
   bool _dateError = false;
+  int _overviewRefresh = 0;
+  int _dateLoadVersion = 0;
 
   Future<void> _loadBakeryDate() async {
+    final version = ++_dateLoadVersion;
     if (mounted) {
       setState(() {
         _dateLoading = true;
@@ -57,11 +62,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final date = await _dateService.getBakeryToday();
       formatBakeryDate(date);
-      if (mounted) setState(() => _bakeryToday = date);
+      if (mounted && version == _dateLoadVersion) {
+        setState(() {
+          _bakeryToday = date;
+          _overviewRefresh++;
+        });
+      }
     } catch (_) {
-      if (mounted) setState(() => _dateError = true);
+      if (mounted && version == _dateLoadVersion) {
+        setState(() => _dateError = true);
+      }
     } finally {
-      if (mounted) setState(() => _dateLoading = false);
+      if (mounted && version == _dateLoadVersion) {
+        setState(() => _dateLoading = false);
+      }
     }
   }
 
@@ -94,10 +108,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final manager = widget.profile.role == UserRole.bakeryManager;
     final page = manager
         ? switch (index) {
-            1 => const ProductionPlanningScreen(),
-            2 => const PosSimulationScreen(role: UserRole.bakeryManager),
-            3 => const LeftoverManagementScreen(role: UserRole.bakeryManager),
-            _ => const ReportsScreen(),
+            1 => const PredictionScreen(role: UserRole.bakeryManager),
+            2 => const ProductionPlanningScreen(),
+            3 => const PosSimulationScreen(role: UserRole.bakeryManager),
+            _ => ManagerMoreScreen(
+              userId: widget.profile.userId,
+              sessionController: widget.sessionController,
+            ),
           }
         : switch (index) {
             1 => const InventoryAdminScreen(role: UserRole.systemAdministrator),
@@ -146,6 +163,83 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (_) => NotificationsScreen(userId: widget.profile.userId),
     ),
   );
+
+  Future<void> _openManagerDestination(String destination) async {
+    switch (destination) {
+      case 'prediction':
+        await _openPage(const PredictionScreen(role: UserRole.bakeryManager));
+      case 'plan':
+        await _openPage(const ProductionPlanningScreen());
+      case 'pos':
+        await _openPage(
+          const PosSimulationScreen(role: UserRole.bakeryManager),
+        );
+      case 'inventory':
+        await _openPage(
+          const InventoryAdminScreen(role: UserRole.bakeryManager),
+        );
+      case 'expiring-batches':
+        await _openPage(const StockExpiryScreen(expiringSoon: true));
+      case 'leftovers':
+        await _openPage(
+          const LeftoverManagementScreen(role: UserRole.bakeryManager),
+        );
+      case 'notifications':
+        await _openNotifications();
+      case 'reports':
+        await _openPage(const ReportsScreen());
+    }
+    if (mounted) setState(() => _overviewRefresh++);
+  }
+
+  Future<void> _openManagerPredictionForDate(String targetDate) async {
+    await _openPage(
+      PredictionScreen(role: UserRole.bakeryManager, initialDate: targetDate),
+    );
+    if (mounted) setState(() => _overviewRefresh++);
+  }
+
+  Future<void> _openManagerTodayAction(
+      String destination, String? categoryName) async {
+    final today = _bakeryToday;
+    if (today == null) return;
+    final tomorrow = DateTime.parse(today).add(const Duration(days: 1))
+        .toIso8601String().substring(0, 10);
+    final page = switch (destination) {
+      'leftovers' => LeftoverManagementScreen(
+          role: UserRole.bakeryManager,
+          initialDate: today,
+          initialCategoryName: categoryName,
+        ),
+      'plan' => ProductionPlanningScreen(
+          initialDate: tomorrow,
+          initialCategoryName: categoryName,
+        ),
+      _ => PredictionScreen(
+          role: UserRole.bakeryManager,
+          initialDate: tomorrow,
+        ),
+    };
+    await _openPage(page);
+    if (mounted) await _loadBakeryDate();
+  }
+
+  Future<void> _openAdminDestination(String destination) async {
+    final page = switch (destination) {
+      'catalogue' => const InventoryAdminScreen(),
+      'ingredients' => const InventoryAdminScreen(initialTab: 1),
+      'users' => const UserListScreen(),
+      'models' => const ModelListScreen(),
+      _ => const SettingsScreen(),
+    };
+    await _openPage(page);
+    if (mounted) setState(() => _overviewRefresh++);
+  }
+
+  Future<void> _openAdminPage(Widget page) async {
+    await _openPage(page);
+    if (mounted) setState(() => _overviewRefresh++);
+  }
 
   @override
   void dispose() {
@@ -217,23 +311,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
             children: [
-              if (_bakeryToday != null)
-                Text(
-                  formatBakeryDate(_bakeryToday!),
-                  style: Theme.of(context).textTheme.titleMedium,
-                )
-              else if (_dateLoading)
+              if (_dateLoading && _bakeryToday == null)
                 const Text('Loading bakery date...')
-              else
+              else if (_bakeryToday == null)
                 TextButton.icon(
                   onPressed: _loadBakeryDate,
                   icon: const Icon(Icons.refresh),
-                  label: const Text('Bakery date unavailable · Retry'),
+                  label: const Text('Bakery date unavailable - Retry'),
                 ),
               if (_dateError && _bakeryToday != null)
                 TextButton(
                   onPressed: _loadBakeryDate,
-                  child: const Text('Could not refresh bakery date · Retry'),
+                  child: const Text('Could not refresh bakery date - Retry'),
                 ),
               const SizedBox(height: 8),
               Text(
@@ -241,362 +330,350 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 4),
-              Text(roleLabel, style: Theme.of(context).textTheme.bodyMedium),
-              const BakerySectionHeader('Pending actions'),
-              const PendingActionsPanel(),
-              const BakerySectionHeader('Quick actions'),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final manager = profile.role == UserRole.bakeryManager;
-                  final actions = manager
-                      ? <(IconData, String, Widget)>[
-                          (
-                            Icons.auto_graph,
-                            'Predictions',
-                            PredictionScreen(role: profile.role),
-                          ),
-                          (
-                            Icons.event_note,
-                            'Production plan',
-                            const ProductionPlanningScreen(),
-                          ),
-                          (
-                            Icons.play_circle_outline,
-                            'POS simulation',
-                            PosSimulationScreen(role: profile.role),
-                          ),
-                          (
-                            Icons.recycling,
-                            'Leftovers',
-                            LeftoverManagementScreen(role: profile.role),
-                          ),
-                          (
-                            Icons.inventory_2_outlined,
-                            'Inventory',
-                            const InventoryAdminScreen(
-                              role: UserRole.bakeryManager,
+              Text(
+                _bakeryToday != null
+                    ? '$roleLabel | ${formatBakeryDate(_bakeryToday!)}'
+                    : roleLabel,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              if (profile.role == UserRole.bakeryManager &&
+                  _bakeryToday != null)
+                ManagerOverview(
+                  today: _bakeryToday!,
+                  open: _openManagerDestination,
+                  openPredictionForDate: _openManagerPredictionForDate,
+                  openTodayAction: _openManagerTodayAction,
+                  onDateRollover: _loadBakeryDate,
+                  refreshToken: _overviewRefresh,
+                ),
+              if (profile.role == UserRole.systemAdministrator) ...[
+                AdminOverview(
+                  open: _openAdminDestination,
+                  refreshToken: _overviewRefresh,
+                ),
+                const BakerySectionHeader('Quick actions'),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final actions = <(IconData, String, Widget)>[
+                      (
+                        Icons.bakery_dining_outlined,
+                        'Bread & Recipes',
+                        const InventoryAdminScreen(),
+                      ),
+                      (
+                        Icons.inventory_2_outlined,
+                        'Ingredients',
+                        const InventoryAdminScreen(initialTab: 1),
+                      ),
+                      (
+                        Icons.model_training_outlined,
+                        'Model Management',
+                        const ModelListScreen(),
+                      ),
+                      (Icons.people_outline, 'Users', const UserListScreen()),
+                      (
+                        Icons.auto_awesome_outlined,
+                        'AI Suggestions',
+                        const AiSuggestionsScreen(),
+                      ),
+                      (
+                        Icons.settings_outlined,
+                        'Bakery Settings',
+                        const SettingsScreen(),
+                      ),
+                    ];
+                    final width = (constraints.maxWidth - 8) / 2;
+                    return Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final action in actions)
+                          SizedBox(
+                            width: width,
+                            child: BakeryQuickAction(
+                              icon: action.$1,
+                              label: action.$2,
+                              onTap: () => _openAdminPage(action.$3),
                             ),
                           ),
-                          (
-                            Icons.local_shipping_outlined,
-                            'Restock',
-                            const ManagerRestockScreen(),
-                          ),
-                        ]
-                      : <(IconData, String, Widget)>[
-                          (
-                            Icons.inventory_2_outlined,
-                            'Inventory',
-                            const InventoryAdminScreen(),
-                          ),
-                          (
-                            Icons.local_shipping_outlined,
-                            'Requests',
-                            const RestockAdminScreen(),
-                          ),
-                          (
-                            Icons.model_training,
-                            'Models',
-                            const ModelListScreen(),
-                          ),
-                          (
-                            Icons.manage_accounts,
-                            'Users',
-                            const UserListScreen(),
-                          ),
-                          (
-                            Icons.settings_outlined,
-                            'Settings',
-                            const SettingsScreen(),
-                          ),
-                          (
-                            Icons.auto_awesome_outlined,
-                            'AI bread ideas',
-                            const AiSuggestionsScreen(),
-                          ),
-                        ];
-                  final width = (constraints.maxWidth - 8) / 2;
-                  return Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (final action in actions)
-                        SizedBox(
-                          width: width,
-                          child: BakeryQuickAction(
-                            icon: action.$1,
-                            label: action.$2,
-                            onTap: () => _openPage(action.$3),
-                          ),
-                        ),
-                    ],
-                  );
-                },
-              ),
-              const BakerySectionHeader('Your account'),
-              BakeryActionCard(
-                icon: Icons.notifications_outlined,
-                title: 'Notifications',
-                subtitle: 'Review your alerts and delivery preferences.',
-                onTap: _openNotifications,
-              ),
-              const SizedBox(height: 16),
-              BakeryActionCard(
-                icon: Icons.person_outline,
-                title: 'Profile',
-                subtitle: '${profile.fullName} · $roleLabel',
-                onTap: () => _openPage(
-                  ProfileScreen(sessionController: sessionController),
-                ),
-              ),
-              const SizedBox(height: 16),
-              if (profile.role == UserRole.systemAdministrator)
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.manage_accounts_outlined),
-                    title: const Text('Users and Roles'),
-                    subtitle: const Text(
-                      'Manage user accounts, assigned roles and account status.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const UserListScreen(),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              const SizedBox(height: 16),
-              if (profile.role == UserRole.systemAdministrator) ...[
-                const BakerySectionHeader('Administration'),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.settings_outlined),
-                    title: const Text('Bakery and Prediction Settings'),
-                    subtitle: const Text(
-                      'Edit validated bakery details and prediction factors.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const SettingsScreen(),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.event_outlined),
-                    title: const Text('KL Public Holidays'),
-                    subtitle: const Text(
-                      'View KL holidays and refresh published calendar data.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const CalendarScreen(),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                BakeryActionCard(
-                  icon: Icons.auto_awesome_outlined,
-                  title: 'AI Bread Suggestions',
-                  subtitle: 'Review draft bread categories and recipes.',
-                  onTap: () => _openPage(const AiSuggestionsScreen()),
-                ),
-                const SizedBox(height: 16),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.history_outlined),
-                    title: const Text('Audit History'),
-                    subtitle: const Text(
-                      'Review recorded user and system actions.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const AuditScreen(),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.inventory_outlined),
-                    title: const Text('Inventory Administration'),
-                    subtitle: const Text(
-                      'Manage bread categories, recipes, ingredients and batches.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const InventoryAdminScreen(),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.local_shipping_outlined),
-                    title: const Text('Restock Requests'),
-                    subtitle: const Text(
-                      'View manager restock requests and receipts.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const RestockAdminScreen(),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.model_training),
-                    title: const Text('Model Management'),
-                    subtitle: const Text(
-                      'Train, evaluate and manage model versions.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const ModelListScreen(),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 16),
-              ],
-              const BakerySectionHeader('Bakery operations'),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.auto_graph),
-                  title: const Text('Demand Prediction'),
-                  subtitle: Text(
-                    profile.role == UserRole.bakeryManager
-                        ? 'Generate and review next-day predictions.'
-                        : 'Review saved next-day predictions.',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () async {
-                    await Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => PredictionScreen(role: profile.role),
-                      ),
+                      ],
                     );
                   },
-                ),
-              ),
-              if (profile.role == UserRole.bakeryManager) ...[
-                const SizedBox(height: 16),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.inventory_2_outlined),
-                    title: const Text('Production Planning'),
-                    subtitle: const Text(
-                      'Review shared stock and confirm next-day production.',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const ProductionPlanningScreen(),
-                        ),
-                      );
-                    },
-                  ),
                 ),
               ],
-              const SizedBox(height: 16),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.point_of_sale_outlined),
-                  title: const Text('POS Simulation'),
-                  subtitle: Text(
-                    profile.role == UserRole.bakeryManager
-                        ? 'Run confirmed production and review simulated sales.'
-                        : 'Review completed simulated sales.',
+              const SizedBox(height: 12),
+              ExpansionTile(
+                title: const Text('All features and account'),
+                leading: const Icon(Icons.apps_outlined),
+                children: [
+                  const BakerySectionHeader('Your account'),
+                  BakeryActionCard(
+                    icon: Icons.notifications_outlined,
+                    title: 'Notifications',
+                    subtitle: 'Review your alerts and delivery preferences.',
+                    onTap: _openNotifications,
                   ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () async {
-                    await Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => PosSimulationScreen(role: profile.role),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 16),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.volunteer_activism_outlined),
-                  title: const Text('Leftovers and Donations'),
-                  subtitle: Text(
-                    profile.role == UserRole.bakeryManager
-                        ? 'Allocate simulated leftovers and update donation progress.'
-                        : 'Review completed leftover allocations.',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () async {
-                    await Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) =>
-                            LeftoverManagementScreen(role: profile.role),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              if (profile.role == UserRole.systemAdministrator) ...[
-                const SizedBox(height: 16),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.handshake_outlined),
-                    title: const Text('Charity Partners'),
-                    subtitle: const Text(
-                      'Add, update and deactivate donation partners.',
+                  const SizedBox(height: 16),
+                  BakeryActionCard(
+                    icon: Icons.person_outline,
+                    title: 'Profile',
+                    subtitle: '${profile.fullName} · $roleLabel',
+                    onTap: () => _openPage(
+                      ProfileScreen(sessionController: sessionController),
                     ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const CharityPartnersScreen(),
+                  ),
+                  const SizedBox(height: 16),
+                  if (profile.role == UserRole.systemAdministrator)
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.manage_accounts_outlined),
+                        title: const Text('Users and Roles'),
+                        subtitle: const Text(
+                          'Manage user accounts, assigned roles and account status.',
                         ),
-                      );
-                    },
-                  ),
-                ),
-              ],
-              const SizedBox(height: 16),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.assessment_outlined),
-                  title: const Text('Dashboard and Reports'),
-                  subtitle: const Text(
-                    'Review simulated results and save filtered CSV or PDF reports.',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () async {
-                    await Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const ReportsScreen(),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const UserListScreen(),
+                            ),
+                          );
+                        },
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  const SizedBox(height: 16),
+                  if (profile.role == UserRole.systemAdministrator) ...[
+                    const BakerySectionHeader('Administration'),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.settings_outlined),
+                        title: const Text('Bakery and Prediction Settings'),
+                        subtitle: const Text(
+                          'Edit validated bakery details and prediction factors.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const SettingsScreen(),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.event_outlined),
+                        title: const Text('KL Public Holidays'),
+                        subtitle: const Text(
+                          'View KL holidays and refresh published calendar data.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const CalendarScreen(),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    BakeryActionCard(
+                      icon: Icons.auto_awesome_outlined,
+                      title: 'AI Bread Suggestions',
+                      subtitle: 'Review draft bread categories and recipes.',
+                      onTap: () => _openPage(const AiSuggestionsScreen()),
+                    ),
+                    const SizedBox(height: 16),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.history_outlined),
+                        title: const Text('Audit History'),
+                        subtitle: const Text(
+                          'Review recorded user and system actions.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const AuditScreen(),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.inventory_outlined),
+                        title: const Text('Inventory Administration'),
+                        subtitle: const Text(
+                          'Manage catalogue and ingredients; view batches.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const InventoryAdminScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.local_shipping_outlined),
+                        title: const Text('Restock Requests'),
+                        subtitle: const Text(
+                          'View historical manager restock requests.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const RestockAdminScreen(),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.model_training),
+                        title: const Text('Model Management'),
+                        subtitle: const Text(
+                          'Train, evaluate and manage model versions.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const ModelListScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+                  const BakerySectionHeader('Bakery operations'),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.auto_graph),
+                      title: const Text('Demand Prediction'),
+                      subtitle: Text(
+                        profile.role == UserRole.bakeryManager
+                            ? 'Generate and review next-day predictions.'
+                            : 'Review saved next-day predictions.',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                PredictionScreen(role: profile.role),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  if (profile.role == UserRole.bakeryManager) ...[
+                    const SizedBox(height: 16),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.inventory_2_outlined),
+                        title: const Text('Production Planning'),
+                        subtitle: const Text(
+                          'Review shared stock and confirm next-day production.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const ProductionPlanningScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.point_of_sale_outlined),
+                      title: const Text('POS Simulation'),
+                      subtitle: Text(
+                        profile.role == UserRole.bakeryManager
+                            ? 'Run confirmed production and review simulated sales.'
+                            : 'Review completed simulated sales.',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                PosSimulationScreen(role: profile.role),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.volunteer_activism_outlined),
+                      title: const Text('Leftovers and Donations'),
+                      subtitle: Text(
+                        profile.role == UserRole.bakeryManager
+                            ? 'Allocate simulated leftovers and update donation progress.'
+                            : 'Review completed leftover allocations.',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                LeftoverManagementScreen(role: profile.role),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  if (profile.role == UserRole.systemAdministrator) ...[
+                    const SizedBox(height: 16),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.handshake_outlined),
+                        title: const Text('Charity Partners'),
+                        subtitle: const Text(
+                          'Add, update and deactivate donation partners.',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const CharityPartnersScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.assessment_outlined),
+                      title: const Text('Dashboard and Reports'),
+                      subtitle: const Text(
+                        'Review simulated results and save filtered CSV or PDF reports.',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const ReportsScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ),
               if (isSigningOut) ...[
                 const SizedBox(height: 24),
@@ -617,20 +694,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   label: 'Home',
                 ),
                 NavigationDestination(
+                  icon: Icon(Icons.auto_graph_outlined),
+                  selectedIcon: Icon(Icons.auto_graph),
+                  label: 'Prediction',
+                ),
+                NavigationDestination(
                   icon: Icon(Icons.event_note_outlined),
                   label: 'Plan',
                 ),
                 NavigationDestination(
                   icon: Icon(Icons.play_circle_outline),
-                  label: 'Simulate',
+                  label: 'POS',
                 ),
                 NavigationDestination(
-                  icon: Icon(Icons.recycling_outlined),
-                  label: 'Leftovers',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.bar_chart_outlined),
-                  label: 'Reports',
+                  icon: Icon(Icons.more_horiz),
+                  label: 'More',
                 ),
               ]
             : const [

@@ -12,11 +12,14 @@ test("inventory reads allow both roles; definitions are admin-only and batches m
   let reads = 0;
   let definitionActor = "";
   let batchActor = "";
+  let deletionActor = "";
   const controller = new InventoryAdminController({
     async listCategories() { reads++; return []; },
     async listIngredients() { return []; },
     async listRecipes() { return []; },
     async listBatches() { return { items: [], page: 1, pageSize: 50, total: 0 }; },
+    async categoryLifecycleStatus() { return {}; },
+    async deleteUnusedCategory(actorId) { deletionActor = actorId; return { deleted: true }; },
     async saveCategory(actorId) { definitionActor = actorId; return { id: "category" }; },
     async saveIngredient() { return {}; },
     async replaceRecipe() { return {}; },
@@ -69,6 +72,20 @@ test("inventory reads allow both roles; definitions are admin-only and batches m
       method: "POST", headers: { Authorization: "Bearer manager" },
     });
     assert.equal(deniedDefinition.status, 403);
+    const deniedDelete = await fetch(`${base}/categories/id`, {
+      method: "DELETE", headers: { Authorization: "Bearer manager" },
+    });
+    assert.equal(deniedDelete.status, 403);
+    assert.equal(deletionActor, "");
+    const deleteStatus = await fetch(`${base}/categories/id/lifecycle`, {
+      headers: { Authorization: "Bearer admin" },
+    });
+    assert.equal(deleteStatus.status, 200);
+    const permittedDelete = await fetch(`${base}/categories/id`, {
+      method: "DELETE", headers: { Authorization: "Bearer admin" },
+    });
+    assert.equal(permittedDelete.status, 200);
+    assert.equal(deletionActor, "admin");
     const deniedBatch = await fetch(`${base}/batches`, {
       method: "POST", headers: { Authorization: "Bearer admin" },
     });

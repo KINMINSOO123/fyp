@@ -53,6 +53,23 @@ function summary(row: Record<string, unknown>): LeftoverSummary {
 }
 
 export class LeftoverRepo {
+  async listWaste(date: string) {
+    const rows: Array<{ id: string; dailyResultId: string; quantity: number;
+      reasonCode: string | null; legacyReason: string | null; notes: string | null }> = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data, error } = await supabaseAdmin.from("waste_records")
+        .select("id,daily_result_id,quantity,disposal_reason,reason_code,notes")
+        .eq("waste_date", date).order("id", { ascending: true })
+        .range(offset, offset + 499);
+      if (error || !data) throw new AppError(503, "WASTE_HISTORY_UNAVAILABLE",
+        "Unable to load disposal history.");
+      rows.push(...data.map((row) => ({ id: row.id, dailyResultId: row.daily_result_id,
+        quantity: row.quantity, reasonCode: row.reason_code,
+        legacyReason: row.reason_code === null ? row.disposal_reason : null,
+        notes: row.notes })));
+      if (data.length < 500) return rows;
+    }
+  }
   async getBakeryTimezone(): Promise<string> {
     const { data, error } = await supabaseAdmin.from("bakery_settings")
       .select("timezone").eq("singleton_guard", true).single();
@@ -102,16 +119,24 @@ export class LeftoverRepo {
 
   async allocate(actorId: string, input: {
     action: "DONATE" | "WASTE"; dailyResultId: string;
+    requestId: string;
     quantity: number; charityPartnerId: string | null;
     disposalReason: string | null; notes: string | null;
   }): Promise<unknown> {
-    const { data, error } = await supabaseAdmin.rpc("allocate_leftover_with_audit", {
+    const { data, error } = input.action === "WASTE"
+      ? await supabaseAdmin.rpc("allocate_structured_waste_with_audit", {
+        p_actor_user_id: actorId, p_daily_result_id: input.dailyResultId,
+        p_quantity: input.quantity, p_reason_code: input.disposalReason,
+        p_notes: input.notes, p_request_id: input.requestId,
+      })
+      : await supabaseAdmin.rpc("allocate_leftover_with_audit", {
       p_actor_user_id: actorId, p_action: input.action,
       p_daily_result_id: input.dailyResultId, p_quantity: input.quantity,
       p_charity_partner_id: input.charityPartnerId,
       p_disposal_reason: input.disposalReason,
       p_notes: input.notes, p_confirm: true,
-    });
+      p_request_id: input.requestId,
+      });
     if (error) this.raise(error.code, error.message);
     return data;
   }

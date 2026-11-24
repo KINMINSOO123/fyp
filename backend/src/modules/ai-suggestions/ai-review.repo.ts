@@ -16,7 +16,7 @@ export class AiReviewRepo {
       isActive: row.is_active, unit: row.unit })) };
   }
   async create(actor: string, requestId: string, payload: Record<string, unknown>) {
-    const { data, error } = await supabaseAdmin.rpc("create_reviewed_ai_bread_with_audit", {
+    const { data, error } = await supabaseAdmin.rpc("create_reviewed_ai_bread_with_simulation_base", {
       p_actor_user_id: actor, p_request_id: requestId, p_payload: payload,
     });
     if (error) {

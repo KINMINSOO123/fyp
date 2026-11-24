@@ -98,16 +98,37 @@ test("T-DP-HIST-05 [BR-DP-03, BR-DP-04]: counts distinct days including zero sal
   assert.equal(result.observations.every((item) => item.unitsSold === 0), true);
 });
 
-test("T-DP-HIST-08 [FR-DP-01, NFR-ACC-05]: simulated-only days never satisfy the training threshold", () => {
+test("T-DP-HIST-08 [FR-DP-01, NFR-ACC-05]: 30 linked completed simulation days satisfy the training threshold", () => {
   const rows = Array.from({ length: 30 }, (_, index) => {
     const day = String(index + 1).padStart(2, "0");
     return row(`sim-${day}`, `2026-10-${day}`,
-      "SIMULATION_GENERATED", 20);
+      "SIMULATION_GENERATED", 20,
+      { operationalHistoryEligible: true });
   });
   const result = selector.selectForCategory(rows, categoryId, targetDate);
-  assert.equal(result.distinctDayCount, 0);
-  assert.equal(result.rejected.every((item) =>
-    item.reason === "SIMULATION_EXCLUDED"), true);
+  assert.equal(result.distinctDayCount, 30);
+  assert.equal(result.observations.every((item) =>
+    item.dataOrigin === "SIMULATION_GENERATED"), true);
+});
+
+test("completed operational replay sales extend normal history without changing origin or target", () => {
+  const result = selector.selectForCategory([
+    row("may", "2026-05-31", "IMPORTED_HISTORICAL", 14),
+    row("replay", "2026-06-01", "SIMULATION_GENERATED", 9,
+      { operationalHistoryEligible: true }),
+    row("other", "2026-06-02", "SIMULATION_GENERATED", 50),
+    row("future", targetDate, "SIMULATION_GENERATED", 70,
+      { operationalHistoryEligible: true }),
+  ], categoryId, targetDate);
+  assert.deepEqual(result.observations.map((item) =>
+    [item.salesDate, item.unitsSold, item.dataOrigin]), [
+      ["2026-05-31", 14, "IMPORTED_HISTORICAL"],
+      ["2026-06-01", 9, "SIMULATION_GENERATED"],
+    ]);
+  assert.equal(result.rejected.find((item) => item.id === "other")?.reason,
+    "SIMULATION_EXCLUDED");
+  assert.equal(result.rejected.find((item) => item.id === "future")?.reason,
+    "NOT_HISTORICAL");
 });
 
 test("T-DP-HIST-06 [FR-DP-01]: rejects category and date mismatch", () => {

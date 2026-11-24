@@ -61,6 +61,7 @@ export interface TrainingCandidateResponseDto {
   holdoutSampleCount: number;
   historicalContextDefaultCount: number;
   featureVersion: number;
+  targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2";
   trainingFingerprint: string;
   trainingOrigins: Record<"ACTUAL_TRANSACTION" | "IMPORTED_HISTORICAL" | "SIMULATION_GENERATED", number>;
   holdoutOrigins: Record<"ACTUAL_TRANSACTION" | "IMPORTED_HISTORICAL" | "SIMULATION_GENERATED", number>;
@@ -76,7 +77,7 @@ export interface ArtifactValidationInputDto {
   contractVersion: 1;
   modelVersionId: string;
   breadCategoryId: string;
-  lifecycleStatus: "CANDIDATE" | "INACTIVE";
+  lifecycleStatus: "CANDIDATE" | "INACTIVE" | "ACTIVE";
   artifactKey: string;
   artifactSha256: string;
 }
@@ -186,7 +187,8 @@ function isTrainingResponse(
     value.historicalContextDefaultCount === ordered.slice(1).filter(
       (item) => item.contextFactors == null,
     ).length &&
-    value.featureVersion === 1 &&
+    value.featureVersion === 2 &&
+    value.targetDefinition === "DEMAND_SOLD_PLUS_LOST_V2" &&
     typeof value.trainingFingerprint === "string" &&
     /^[0-9a-f]{64}$/.test(value.trainingFingerprint) &&
     exactOrigins(value.trainingOrigins, before) &&
@@ -241,6 +243,25 @@ export class FastApiMlClient {
     return body;
   }
 
+  async previewCategory(request: { category: PredictionCategoryInputDto;
+    steps: Array<{ targetDate: string; factors: ColdStartFactorsDto }> }):
+    Promise<Array<{ targetDate: string; predictionMode: string;
+      predictedUnitsSold: number; modelVersionId: string | null }>> {
+    const body = await this.postJson("preview", request, 30000);
+    if (!Array.isArray(body) || body.length !== 7 || body.some((item, index) =>
+      !isRecord(item) || item.targetDate !== request.steps[index]?.targetDate ||
+      !Number.isSafeInteger(item.predictedUnitsSold) ||
+      (item.predictedUnitsSold as number) < 0 ||
+      (item.predictionMode !== "MODEL" && item.predictionMode !== "COLD_START") ||
+      (item.predictionMode === "MODEL" &&
+        item.modelVersionId !== request.category.activeModel?.modelVersionId) ||
+      (item.predictionMode === "COLD_START" && item.modelVersionId !== null))) {
+      throw new AppError(502, "ML_CONTRACT_ERROR", "Invalid preview response.");
+    }
+    return body as Array<{ targetDate: string; predictionMode: string;
+      predictedUnitsSold: number; modelVersionId: string | null }>;
+  }
+
   async trainCandidates(
     request: TrainingCandidateInputDto,
   ): Promise<TrainingCandidateResponseDto> {
@@ -273,7 +294,7 @@ export class FastApiMlClient {
         typeof body.valid !== "boolean" ||
         (body.valid === true && (
           typeof body.trainingEnd !== "string" ||
-          body.featureVersion !== 1
+          (body.featureVersion !== 1 && body.featureVersion !== 2)
         )) ||
         (body.valid === false && (
           body.trainingEnd !== null || body.featureVersion !== null

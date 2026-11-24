@@ -5,6 +5,8 @@ import {
   type SelectedSalesObservation,
 } from "./history-selection.service.js";
 import { attachSavedHistoryContexts } from "./saved-history-context.js";
+import { eligibleCompletedSimulation,
+  type OperationalResultSource } from "./operational-history-eligibility.js";
 
 const pageSize = 500;
 
@@ -88,6 +90,27 @@ export class DailySalesRecordRepo {
         break;
       }
       offset += pageSize;
+    }
+
+    const simulated = observations.filter((row) =>
+      row.dataOrigin === "SIMULATION_GENERATED" && row.sourceDailyResultId);
+    if (simulated.length) {
+      const results = new Map<string, OperationalResultSource>();
+      const ids = [...new Set(simulated.map((row) => row.sourceDailyResultId!))];
+      for (let start = 0; start < ids.length; start += 200) {
+          const batch = await supabaseAdmin.from("daily_results")
+            .select("id,result_date,bread_category_id,units_sold,lost_sales,simulation_method,simulation_snapshot")
+            .in("id", ids.slice(start, start + 200));
+          if (batch.error || !batch.data) {
+            throw new Error("Unable to verify completed simulation sales.");
+          }
+          for (const row of batch.data) results.set(row.id, row);
+      }
+      for (const row of simulated) {
+        const result = results.get(row.sourceDailyResultId!);
+        row.operationalHistoryEligible = eligibleCompletedSimulation(row, result);
+        if (row.operationalHistoryEligible) row.lostSales = result!.lost_sales;
+      }
     }
 
     return observations;

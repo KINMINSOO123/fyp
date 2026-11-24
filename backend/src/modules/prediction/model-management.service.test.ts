@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { AppError } from "../../shared/AppError.js";
 import type { TrainingCandidateInputDto } from "./fast-api-ml.client.js";
 import type { EvaluationInputDto, EvaluationResponseDto } from "./model-evaluation.dto.js";
-import { ModelManagementService } from "./model-management.service.js";
+import { bakeryMidnightUtc, ModelManagementService } from "./model-management.service.js";
 import type {
   ModelManagementRepo, ModelVersionReview, StoredModelVersion,
 } from "./model-management.repo.js";
@@ -24,7 +24,7 @@ const review: ModelVersionReview = {
   activatedAt: null, trainingStart: "2026-10-05",
   trainingEnd: "2026-10-28", holdoutStart: "2026-10-29",
   trainingGroupId: groupId,
-  featureVersion: 1,
+  featureVersion: 2, targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2",
   trainingOriginCounts: { ACTUAL_TRANSACTION: 0,
     IMPORTED_HISTORICAL: 0, SIMULATION_GENERATED: 24 },
   holdoutOriginCounts: { ACTUAL_TRANSACTION: 0,
@@ -59,7 +59,8 @@ function model(id: string, type: StoredModelVersion["modelType"],
     trainingStart: "2026-10-05",
     trainingEnd: end, holdoutStart: holdout,
     trainingFingerprint: "a".repeat(64), trainingGroupId: groupId,
-    lifecycleStatus: status,
+    lifecycleStatus: status, featureVersion: 2,
+    targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2",
   };
 }
 
@@ -71,7 +72,7 @@ function history(days = 30): Pick<PredictionHistoryService, "loadSelected"> {
 }
 
 function baseRepo(): Pick<ModelManagementRepo,
-  "assertStorageReady" | "listTrainingCategories" | "listModelReviews" | "findModelReviewById" |
+  "assertStorageReady" | "listActiveModelCandidates" | "listBrowseCategories" | "listTrainingCategories" | "listModelReviews" | "findModelReviewById" |
   "getBakeryTimezone" | "isActiveCategory" | "findModelById" |
   "findBaseline" | "findActive" | "findEvaluationById" |
   "findComparableEvaluation" | "hasValidEvaluation" |
@@ -79,6 +80,10 @@ function baseRepo(): Pick<ModelManagementRepo,
   "activateCandidate" | "restorePreviousModel"> {
   return {
     async assertStorageReady() {},
+    async listActiveModelCandidates() { return []; },
+    async listBrowseCategories() {
+      return [{ id: category, name: "Wholemeal Bread", displayOrder: 1 }];
+    },
     async listTrainingCategories() {
       return [{ id: category, name: "Wholemeal Bread", displayOrder: 1 }];
     },
@@ -91,12 +96,14 @@ function baseRepo(): Pick<ModelManagementRepo,
     async findActive() { return null; },
     async findEvaluationById(id) {
       return { id, modelVersionId: candidateId, mae: 2,
-        holdoutFingerprint: "f".repeat(64) };
+        holdoutFingerprint: "f".repeat(64),
+        targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2" };
     },
     async findComparableEvaluation() {
       return { id: "00000000-0000-4000-8000-000000000008",
         modelVersionId: activeId, mae: 3,
-        holdoutFingerprint: "f".repeat(64) };
+        holdoutFingerprint: "f".repeat(64),
+        targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2" };
     },
     async hasValidEvaluation() { return true; },
     async createCandidates(_actor, _category, result) {
@@ -135,9 +142,54 @@ function ml(
     async validateModelArtifact(input) {
       return { modelVersionId: input.modelVersionId,
         breadCategoryId: input.breadCategoryId, valid: true,
-        trainingEnd: "2026-10-28", featureVersion: 1 };
+        trainingEnd: "2026-10-28", featureVersion: 2 };
     } };
 }
+
+test("active summary counts only usable canonical RF models and keeps real zero", async () => {
+  const repo = baseRepo();
+  repo.listActiveModelCandidates = async () => [
+    { ...model(activeId, "RANDOM_FOREST", "ACTIVE"), modelOrigin: "STANDARD" },
+  ];
+  const adapter = ml(async () => { throw new Error("No training"); },
+    async () => { throw new Error("No evaluation"); });
+  let checked = 0;
+  adapter.validateModelArtifact = async (input) => {
+    checked++;
+    assert.equal(input.lifecycleStatus, "ACTIVE");
+    return { modelVersionId: input.modelVersionId,
+      breadCategoryId: input.breadCategoryId, valid: true,
+      trainingEnd: "2026-10-28", featureVersion: 2 };
+  };
+  const ready = new ModelManagementService(repo, history(30), adapter,
+    () => new Date("2026-11-19T04:00:00Z"));
+  assert.deepEqual(await ready.activeModelSummary(), {
+    activeModelCount: 1, usableCategoryIds: [category],
+  });
+  assert.equal(checked, 1);
+  const insufficient = new ModelManagementService(repo, history(29), adapter,
+    () => new Date("2026-11-19T04:00:00Z"));
+  assert.deepEqual(await insufficient.activeModelSummary(), {
+    activeModelCount: 0, usableCategoryIds: [],
+  });
+  repo.listActiveModelCandidates = async () => [];
+  const empty = new ModelManagementService(repo, history(30), adapter);
+  assert.deepEqual(await empty.activeModelSummary(), {
+    activeModelCount: 0, usableCategoryIds: [],
+  });
+});
+
+test("active summary exposes an artifact-service failure instead of showing zero", async () => {
+  const repo = baseRepo();
+  repo.listActiveModelCandidates = async () => [
+    { ...model(activeId, "RANDOM_FOREST", "ACTIVE"), modelOrigin: "STANDARD" },
+  ];
+  const adapter = ml(async () => { throw new Error("No training"); },
+    async () => { throw new Error("No evaluation"); });
+  adapter.validateModelArtifact = async () => { throw new Error("ML unavailable"); };
+  const service = new ModelManagementService(repo, history(30), adapter);
+  await assert.rejects(service.activeModelSummary(), /ML unavailable/);
+});
 
 test("T-DP-ADMIN-01 [BR-DP-03, FR-DP-06]: administrator training selects 30 days and later 20% holdout", async () => {
   let persistedActor = "";
@@ -160,7 +212,8 @@ test("T-DP-ADMIN-01 [BR-DP-03, FR-DP-06]: administrator training selects 30 days
         breadCategoryId: category, trainingStart: "2026-10-05",
         trainingEnd: "2026-10-28", holdoutStart: input.holdoutStart,
         fitSampleCount: 23, holdoutSampleCount: 6,
-        historicalContextDefaultCount: 29, featureVersion: 1,
+        historicalContextDefaultCount: 29, featureVersion: 2,
+        targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2",
         trainingFingerprint: "a".repeat(64),
         trainingOrigins: { ACTUAL_TRANSACTION: 0, IMPORTED_HISTORICAL: 0,
           SIMULATION_GENERATED: 24 },
@@ -194,6 +247,45 @@ test("T-DP-ADMIN-02 [BR-DP-03]: fewer than 30 days blocks training before ML", a
     breadCategoryId: category, role: "SYSTEM_ADMINISTRATOR",
   }), (error: unknown) => error instanceof AppError &&
     error.code === "VALIDATION_ERROR");
+});
+
+test("accumulated history is not capped at 30 days and exposes the later holdout", async () => {
+  const accumulated = Array.from({ length: 197 }, (_, index) => {
+    const date = new Date(Date.UTC(2026, 4, 2 + index))
+      .toISOString().slice(0, 10);
+    return {
+      ...observations[0]!,
+      id: `00000000-0000-4000-8000-${(index + 1000).toString(16).padStart(12, "0")}`,
+      salesDate: date,
+      unitsSold: index,
+      dataOrigin: index < 30 ? "IMPORTED_HISTORICAL" as const :
+        "SIMULATION_GENERATED" as const,
+      sourceDailyResultId: index < 30 ? null :
+        `00000000-0000-4000-8000-${(index + 2000).toString(16).padStart(12, "0")}`,
+      externalSourceReference: index < 30 ? `import-${index}` : null,
+    };
+  });
+  const historyReader = { async loadSelected(_category: string, before: string) {
+    assert.equal(before, "2026-11-18");
+    return { observations: accumulated, distinctDayCount: 197, rejected: [] };
+  } };
+  const service = new ModelManagementService(baseRepo(), historyReader, ml(
+    async (input) => {
+      assert.equal(input.observations.length, 197);
+      assert.equal(input.holdoutStart, accumulated[157]!.salesDate);
+      assert.equal(input.observations[156]!.unitsSold, 156);
+      throw new Error("verified accumulated training input");
+    },
+    async () => { throw new Error("Evaluation must remain separate."); },
+  ), () => new Date("2026-11-18T02:00:00.000Z"));
+  const categories = await service.listTrainingCategories();
+  assert.equal(categories[0]?.eligibleHistoryDays, 197);
+  assert.equal(categories[0]?.fitObservationCount, 157);
+  assert.equal(categories[0]?.holdoutObservationCount, 40);
+  assert.equal(categories[0]?.originCounts?.IMPORTED_HISTORICAL, 30);
+  assert.equal(categories[0]?.originCounts?.SIMULATION_GENERATED, 167);
+  await assert.rejects(service.trainCandidates(actor, { breadCategoryId: category }),
+    /verified accumulated training input/);
 });
 
 test("T-DP-ADMIN-06 [NFR-REL-01]: absent schema blocks training before artifacts are created", async () => {
@@ -308,10 +400,12 @@ test("T-DP-ADMIN-08 [NFR-ACC-05]: higher candidate MAE retains current model", a
   repo.findActive = async () => model(activeId, "RANDOM_FOREST", "ACTIVE");
   repo.findEvaluationById = async (id) => ({
     id, modelVersionId: candidateId, mae: 4, holdoutFingerprint: "f".repeat(64),
+    targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2",
   });
   repo.findComparableEvaluation = async () => ({
     id: "00000000-0000-4000-8000-000000000008",
     modelVersionId: activeId, mae: 3, holdoutFingerprint: "f".repeat(64),
+    targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2",
   });
   repo.activateCandidate = async () => { throw new Error("No mutation is allowed."); };
   const service = new ModelManagementService(repo, history(), ml(
@@ -329,6 +423,7 @@ test("T-DP-ADMIN-10 [NFR-ACC-05]: equal MAE permits confirmed replacement", asyn
   repo.findActive = async () => model(activeId, "RANDOM_FOREST", "ACTIVE");
   repo.findEvaluationById = async (id) => ({
     id, modelVersionId: candidateId, mae: 3, holdoutFingerprint: "f".repeat(64),
+    targetDefinition: "DEMAND_SOLD_PLUS_LOST_V2",
   });
   let called = false;
   repo.activateCandidate = async (_actor, _candidate, _candidateEvaluation,
@@ -371,6 +466,22 @@ test("T-DP-ADMIN-09 [FR-DP-06]: invalid candidate artifact blocks activation", a
     error.code === "MODEL_ARTIFACT_INVALID");
 });
 
+test("historical simulation models cannot enter the current model lifecycle", async () => {
+  const repo = baseRepo();
+  repo.findModelById = async () => ({
+    ...model(candidateId, "RANDOM_FOREST", "CANDIDATE"),
+    modelOrigin: "HISTORICAL_SIMULATION",
+  });
+  repo.activateCandidate = async () => {
+    throw new Error("Historical model must not be activated.");
+  };
+  const service = new ModelManagementService(repo);
+  await assert.rejects(service.activateCandidate(actor, candidateId, {
+    confirm: true, evaluationId: "00000000-0000-4000-8000-000000000007",
+  }), (error: unknown) => error instanceof AppError &&
+    error.code === "HISTORICAL_MODEL_NOT_ACTIVATABLE");
+});
+
 test("T-DP-ADMIN-11 [FR-DP-12, NFR-REL-02]: confirmed restoration selects a retained valid version", async () => {
   const repo = baseRepo();
   repo.findModelById = async () => model(candidateId, "RANDOM_FOREST", "INACTIVE");
@@ -397,7 +508,7 @@ test("T-DP-ADMIN-11 [FR-DP-12, NFR-REL-02]: confirmed restoration selects a reta
     assert.equal(input.lifecycleStatus, "INACTIVE");
     return { modelVersionId: input.modelVersionId,
       breadCategoryId: input.breadCategoryId, valid: true,
-      trainingEnd: "2026-10-28", featureVersion: 1 };
+      trainingEnd: "2026-10-28", featureVersion: 2 };
   };
   const service = new ModelManagementService(repo, history(), mlAdapter);
   for (const body of [{}, { confirm: false },
@@ -465,8 +576,8 @@ test("T-DP-ADMIN-13 [FR-DP-12, NFR-REL-02]: invalid retained artifact blocks res
 test("T-DP-ADMIN-14 [FR-DP-12]: model history is category-filtered and capped at 50 per page", async () => {
   const repo = baseRepo();
   let argumentsSeen: [string | null, number, number] | null = null;
-  repo.listModelReviews = async (categoryId, offset, pageSize) => {
-    argumentsSeen = [categoryId, offset, pageSize];
+  repo.listModelReviews = async (filters, offset, pageSize) => {
+    argumentsSeen = [filters.categoryId, offset, pageSize];
     return { items: [review], total: 101 };
   };
   const service = new ModelManagementService(repo);
@@ -483,6 +594,43 @@ test("T-DP-ADMIN-14 [FR-DP-12]: model history is category-filtered and capped at
     await assert.rejects(service.listModels(invalid),
       (error: unknown) => error instanceof AppError &&
         error.code === "VALIDATION_ERROR");
+  }
+});
+
+test("model browse combines filters before pagination and converts inclusive bakery dates", async () => {
+  const repo = baseRepo();
+  const seen: Array<Parameters<ModelManagementRepo["listModelReviews"]>> = [];
+  repo.listModelReviews = async (...args) => {
+    seen.push(args);
+    return { items: [review], total: 37 };
+  };
+  const service = new ModelManagementService(repo);
+  const result = await service.listModels({
+    breadCategoryId: category, lifecycleStatus: "CANDIDATE",
+    modelType: "RANDOM_FOREST", version: "49",
+    dateFrom: "2026-11-17",
+    dateTo: "2026-11-18", page: "2", pageSize: "20",
+  });
+  assert.equal(result.total, 37);
+  assert.equal(seen[0]?.[0].categoryId, category);
+  assert.equal(seen[0]?.[0].status, "CANDIDATE");
+  assert.equal(seen[0]?.[0].modelType, "RANDOM_FOREST");
+  assert.equal(seen[0]?.[0].version, 49);
+  assert.equal(seen[0]?.[0].registeredFromUtc, "2026-11-16T16:00:00.000Z");
+  assert.equal(seen[0]?.[0].registeredUntilUtc, "2026-11-18T16:00:00.000Z");
+  assert.equal(seen[0]?.[1], 20);
+  assert.equal(result.items[0]?.registeredBakeryDateTime,
+    "04 Nov 2026, 08:00 (Asia/Kuala_Lumpur)");
+  assert.equal(bakeryMidnightUtc("2026-11-18", "Asia/Kuala_Lumpur"),
+    "2026-11-17T16:00:00.000Z");
+  for (const invalid of [
+    { version: "0" }, { modelType: "BAD" }, { lifecycleStatus: "BAD" },
+    { dateField: "REGISTERED_AT" },
+    { dateField: "REGISTERED_AT", dateFrom: "2026-11-19", dateTo: "2026-11-18" },
+    { dateField: "TRAINING_DATA_END", dateFrom: "2026-02-30" },
+  ]) {
+    await assert.rejects(service.listModels(invalid),
+      (error: unknown) => error instanceof AppError && error.code === "VALIDATION_ERROR");
   }
 });
 

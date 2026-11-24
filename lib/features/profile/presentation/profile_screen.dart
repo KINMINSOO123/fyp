@@ -15,6 +15,7 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
+  final _nameFocus = FocusNode();
 
   @override
   void initState() {
@@ -23,9 +24,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _nameController = TextEditingController(
       text: widget.sessionController.profile?.fullName ?? '',
     );
+    _nameController.addListener(_refreshNameState);
+    _nameFocus.addListener(_refreshNameState);
+  }
+
+  void _refreshNameState() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _save() async {
+    final profile = widget.sessionController.profile;
+    if (profile == null ||
+        widget.sessionController.isUpdatingProfile ||
+        _nameController.text.trim() == profile.fullName.trim()) {
+      return;
+    }
     FocusScope.of(context).unfocus();
 
     if (!_formKey.currentState!.validate()) {
@@ -54,7 +67,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   void dispose() {
+    _nameController.removeListener(_refreshNameState);
+    _nameFocus.removeListener(_refreshNameState);
     _nameController.dispose();
+    _nameFocus.dispose();
     super.dispose();
   }
 
@@ -82,12 +98,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
         };
 
         final isSaving = widget.sessionController.isUpdatingProfile;
+        final hasChanges =
+            _nameController.text.trim() != profile.fullName.trim();
 
         return Scaffold(
           appBar: AppBar(title: const Text('My Profile')),
           body: SafeArea(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
               child: Form(
                 key: _formKey,
                 child: Column(
@@ -95,12 +113,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   children: [
                     TextFormField(
                       controller: _nameController,
+                      focusNode: _nameFocus,
                       enabled: !isSaving,
                       maxLength: 100,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Full name',
-                        border: OutlineInputBorder(),
-                        prefixIcon: Icon(Icons.person_outline),
+                        border: const OutlineInputBorder(),
+                        prefixIcon: const Icon(Icons.person_outline),
+                        counterText: _nameFocus.hasFocus ? null : '',
                       ),
                       validator: (value) {
                         if (value == null || value.trim().isEmpty) {
@@ -111,15 +131,51 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       },
                     ),
                     const SizedBox(height: 16),
-                    ListTile(
-                      leading: const Icon(Icons.admin_panel_settings_outlined),
-                      title: const Text('Role'),
-                      subtitle: Text(roleLabel),
-                    ),
-                    ListTile(
-                      leading: const Icon(Icons.verified_user_outlined),
-                      title: const Text('Account status'),
-                      subtitle: Text(statusLabel),
+                    Card(
+                      color: Colors.white,
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Account information',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 14),
+                            _accountRow(
+                              icon: Icons.admin_panel_settings_outlined,
+                              label: 'Role',
+                              value: Text(roleLabel),
+                            ),
+                            const SizedBox(height: 14),
+                            _accountRow(
+                              icon: Icons.verified_user_outlined,
+                              label: 'Account status',
+                              value: Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(statusLabel),
+                                backgroundColor:
+                                    profile.accountStatus ==
+                                        AccountStatus.active
+                                    ? const Color(0xFFE7F4E9)
+                                    : Theme.of(
+                                        context,
+                                      ).colorScheme.surfaceContainerHighest,
+                                labelStyle: TextStyle(
+                                  color:
+                                      profile.accountStatus ==
+                                          AccountStatus.active
+                                      ? const Color(0xFF205C35)
+                                      : Theme.of(context).colorScheme.onSurface,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                side: BorderSide.none,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                     if (widget.sessionController.profileUpdateError !=
                         null) ...[
@@ -133,7 +189,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ],
                     const SizedBox(height: 24),
                     FilledButton.icon(
-                      onPressed: isSaving ? null : _save,
+                      onPressed: isSaving || !hasChanges ? null : _save,
                       icon: isSaving
                           ? const SizedBox.square(
                               dimension: 18,
@@ -151,4 +207,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
       },
     );
   }
+
+  Widget _accountRow({
+    required IconData icon,
+    required String label,
+    required Widget value,
+  }) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Icon(icon, size: 22),
+      const SizedBox(width: 12),
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 4),
+            value,
+          ],
+        ),
+      ),
+    ],
+  );
 }

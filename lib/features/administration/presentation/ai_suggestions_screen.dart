@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/theme/bakery_theme.dart';
 import '../../../core/theme/bakery_widgets.dart';
 import '../data/ai_suggestions_service.dart';
 import 'ai_review_screen.dart';
@@ -93,8 +94,7 @@ class _AiSuggestionsScreenState extends State<AiSuggestionsScreen> {
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         children: [
           const BakeryNotice(
-            'AI-generated recipes are drafts for review and trial baking. '
-            'Nothing is added to the bread catalogue or inventory automatically.',
+            'Draft recipes need review and trial baking before use.',
           ),
           const SizedBox(height: 16),
           TextField(
@@ -128,7 +128,7 @@ class _AiSuggestionsScreenState extends State<AiSuggestionsScreen> {
             BakeryNotice(_error!, kind: BakeryNoticeKind.error),
           ],
           if (_suggestions != null) ...[
-            const BakerySectionHeader('Draft suggestions'),
+            BakerySectionHeader('Draft suggestions (${_suggestions!.length})'),
             for (final suggestion in _suggestions!)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
@@ -136,59 +136,92 @@ class _AiSuggestionsScreenState extends State<AiSuggestionsScreen> {
                   child: Padding(
                     padding: const EdgeInsets.all(16),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Text(
                           suggestion.name,
                           style: Theme.of(context).textTheme.titleLarge,
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 6),
                         Text(suggestion.description),
                         const SizedBox(height: 8),
-                        Text('Why suggested: ${suggestion.reason}'),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Draft recipe · grams per bread',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 6),
-                        for (final ingredient in suggestion.recipe)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '${ingredient.name}: '
-                                  '${ingredient.gramsPerBread} g',
-                                ),
-                                if (ingredient.availability ==
-                                    'NOT_IN_INVENTORY')
-                                  Text(
-                                    'Not in existing inventory',
-                                    style: TextStyle(
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.error,
-                                    ),
-                                  ),
-                                if (ingredient.availability == 'OUT_OF_STOCK')
-                                  Text(
-                                    'Listed ingredient, no valid stock available',
-                                    style: TextStyle(
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.error,
-                                    ),
-                                  ),
-                              ],
+                        Divider(color: Theme.of(context).dividerColor),
+                        ExpansionTile(
+                          shape: const Border(),
+                          collapsedShape: const Border(),
+                          tilePadding: EdgeInsets.zero,
+                          title: const Text('Why this bread?'),
+                          children: [
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: Text(suggestion.reason),
+                              ),
                             ),
+                          ],
+                        ),
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          title: Text(
+                            'Recipe - ${suggestion.recipe.length} ingredient${suggestion.recipe.length == 1 ? '' : 's'}',
                           ),
-                        const SizedBox(height: 12),
-                        FilledButton.icon(
-                          onPressed: _busy ? null : () => _review(suggestion),
-                          icon: const Icon(Icons.rate_review_outlined),
-                          label: const Text('Review & Add'),
+                          subtitle: Text(
+                            '${suggestion.recipe.where((item) => item.availability == 'NOT_IN_INVENTORY').length} new',
+                          ),
+                          children: [
+                            for (final ingredient in suggestion.recipe)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 5,
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: Wrap(
+                                        spacing: 6,
+                                        runSpacing: 3,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text(ingredient.name),
+                                          if (ingredient.availability ==
+                                              'NOT_IN_INVENTORY')
+                                            Chip(
+                                              label: const Text('New'),
+                                              backgroundColor: const Color(
+                                                0xFFFFE7C4,
+                                              ),
+                                              labelStyle: const TextStyle(
+                                                color: BakeryColors.primary,
+                                              ),
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                            ),
+                                          if (ingredient.availability ==
+                                              'OUT_OF_STOCK')
+                                            const Text(
+                                              'Registered - out of stock',
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text('${ingredient.gramsPerBread} g'),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FilledButton.icon(
+                            onPressed: _busy ? null : () => _review(suggestion),
+                            icon: const Icon(Icons.rate_review_outlined),
+                            label: const Text('Review & Add'),
+                          ),
                         ),
                       ],
                     ),
