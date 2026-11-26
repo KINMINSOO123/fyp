@@ -19,6 +19,18 @@ export class ReportController {
     res.json({ data: await this.service.categories() });
   };
 
+  dailyRecords: RequestHandler = async (req, res): Promise<void> => {
+    res.json({ data: await this.service.dailyRecords(req.query) });
+  };
+
+  predictionAccuracy: RequestHandler = async (req, res): Promise<void> => {
+    res.json({ data: await this.service.predictionAccuracy(req.query, false) });
+  };
+
+  predictionAccuracyHistory: RequestHandler = async (req, res): Promise<void> => {
+    res.json({ data: await this.service.predictionAccuracy(req.query, true) });
+  };
+
   export: RequestHandler = async (req, res): Promise<void> => {
     const { format, ...filters } = req.query;
     if (format !== "CSV" && format !== "PDF") {

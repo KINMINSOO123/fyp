@@ -4,14 +4,29 @@ import '../../../core/network/api_exception.dart';
 import '../../../core/theme/bakery_widgets.dart';
 import '../data/report_service.dart';
 import '../domain/report_models.dart';
+import 'daily_records_screen.dart';
 import 'report_quantity_chart.dart';
 import 'waste_trend_chart.dart';
-import 'suggested_actions_section.dart';
-import 'planning_comparison_section.dart';
+import 'waste_comparison.dart';
+import 'prediction_accuracy_section.dart';
+
+enum _ReportType {
+  operational('Operational Report'),
+  waste('Waste Report'),
+  accuracy('Prediction Accuracy Report');
+
+  const _ReportType(this.label);
+  final String label;
+}
 
 class ReportsScreen extends StatefulWidget {
-  const ReportsScreen({this.gateway, super.key});
+  const ReportsScreen({
+    this.gateway,
+    this.showPredictionAccuracy = true,
+    super.key,
+  });
   final ReportGateway? gateway;
+  final bool showPredictionAccuracy;
 
   @override
   State<ReportsScreen> createState() => _ReportsScreenState();
@@ -19,6 +34,8 @@ class ReportsScreen extends StatefulWidget {
 
 class _ReportsScreenState extends State<ReportsScreen> {
   late final ReportGateway _gateway;
+  final _scroll = ScrollController();
+  _ReportType _reportType = _ReportType.operational;
   BakeryReport? _report;
   List<ReportCategory> _categories = const [];
   String? _error;
@@ -29,8 +46,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
   String? _categoryId;
   String _period = 'DAY';
   String? _exporting;
-  int _page = 0;
   bool _loading = true;
+  bool _fullAccuracyHistory = false;
+  int _accuracyRefreshVersion = 0;
+
+  bool get _showingAccuracy => _reportType == _ReportType.accuracy;
+  bool get _showingAccuracyHistory => _showingAccuracy && _fullAccuracyHistory;
 
   @override
   void initState() {
@@ -41,6 +62,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   @override
   void dispose() {
+    _scroll.dispose();
     if (widget.gateway == null) (_gateway as ReportService).close();
     super.dispose();
   }
@@ -102,6 +124,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   Future<void> _load() async {
     if (_period == 'CUSTOM' && (_fromDate == null || _toDate == null)) return;
+    if (_showingAccuracy) {
+      setState(() => _accuracyRefreshVersion++);
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
@@ -110,10 +136,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     try {
       final report = await _gateway.get(_filters());
       if (mounted) {
-        setState(() {
-          _report = report;
-          _page = 0;
-        });
+        setState(() => _report = report);
       }
     } catch (error) {
       if (mounted) setState(() => _error = _message(error));
@@ -204,6 +227,26 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
+  void _selectReportType(_ReportType? value) {
+    if (value == null || value == _reportType) return;
+    final leavingAccuracy = _showingAccuracy;
+    setState(() => _reportType = value);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if (leavingAccuracy) _load();
+  }
+
+  Map<String, String> _accuracyFilters() {
+    if (_fullAccuracyHistory) {
+      return {'breadCategoryId': ?_categoryId};
+    }
+    if (_period != 'MONTH') return _filters();
+    return {
+      'period': 'MONTH',
+      'date': ?_anchorDate,
+      'breadCategoryId': ?_categoryId,
+    };
+  }
+
   Future<void> _chooseCategory() async {
     if (_loading) return;
     final chosen = await showModalBottomSheet<String>(
@@ -216,111 +259,107 @@ class _ReportsScreenState extends State<ReportsScreen> {
     await _load();
   }
 
-  String _comparison(ReportRow row) => row.evaluationDataOrigin == null
-      ? 'Comparable observation: Not Available'
-      : 'Comparable ${row.evaluationDataOrigin}: '
-            '${row.evaluationUnitsSold} sold, error ${row.evaluationPredictionError}';
-
   @override
   Widget build(BuildContext context) {
     final report = _report;
     final total = report?.totals;
-    final rows = report?.rows ?? const <ReportRow>[];
-    final pages = (rows.length / 50).ceil();
-    final visible = rows.skip(_page * 50).take(50);
     final singleDay =
         report != null && report.filters.fromDate == report.filters.toDate;
     return Scaffold(
-      appBar: AppBar(title: const Text('Reports')),
+      appBar: AppBar(title: const Text('Reports'), actions: [_reportInfo()]),
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: _load,
           child: ListView(
+            controller: _scroll,
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(
-              16,
-              12,
-              16,
-              24 + MediaQuery.viewPaddingOf(context).bottom,
-            ),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 4,
-                runSpacing: 4,
-                children: [
-                  const BakeryStatusChip(
-                    'Simulated data',
-                    icon: Icons.science_outlined,
-                  ),
-                  IconButton(
-                    tooltip: 'About report data',
-                    icon: const Icon(Icons.info_outline),
-                    onPressed: () => showDialog<void>(
-                      context: context,
-                      builder: (dialogContext) => AlertDialog(
-                        title: const Text('About these reports'),
-                        content: const Text(
-                          'These are simulated bakery operations, not real customer '
-                          'transactions. Financial values are reporting-only. '
-                          'Sold units can be limited by production; agreement with '
-                          'predictions does not prove demand accuracy.',
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(dialogContext),
-                            child: const Text('Close'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+              DropdownButtonFormField<_ReportType>(
+                initialValue: _reportType,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Report type'),
+                items: [
+                  for (final type in _ReportType.values)
+                    if (type != _ReportType.accuracy ||
+                        widget.showPredictionAccuracy)
+                      DropdownMenuItem(value: type, child: Text(type.label)),
                 ],
+                onChanged: _selectReportType,
               ),
               const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final (value, label) in const [
-                      ('DAY', 'Day'),
-                      ('WEEK', 'Week'),
-                      ('MONTH', 'Month'),
-                      ('CUSTOM', 'Custom'),
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 7),
-                        child: ChoiceChip(
-                          label: Text(label),
-                          selected: _period == value,
-                          onSelected: _loading
-                              ? null
-                              : (_) => _selectPeriod(value),
+              if (_showingAccuracy) ...[
+                DefaultTabController(
+                  length: 2,
+                  initialIndex: _fullAccuracyHistory ? 1 : 0,
+                  child: TabBar(
+                    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    tabs: [
+                      for (final label in const [
+                        'Period Comparison',
+                        'Full Data Prediction Accuracy',
+                      ])
+                        Tab(
+                          height: MediaQuery.textScalerOf(context).scale(64),
+                          child: Text(label, textAlign: TextAlign.center),
                         ),
-                      ),
-                  ],
+                    ],
+                    onTap: (index) =>
+                        setState(() => _fullAccuracyHistory = index == 1),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 8),
+              ],
+              if (!_showingAccuracyHistory)
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final (value, label) in const [
+                        ('DAY', 'Day'),
+                        ('WEEK', 'Week'),
+                        ('MONTH', 'Month'),
+                        ('CUSTOM', 'Custom'),
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 7),
+                          child: ChoiceChip(
+                            label: Text(label),
+                            selected: _period == value,
+                            onSelected: _loading
+                                ? null
+                                : (_) => _selectPeriod(value),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               const SizedBox(height: 8),
               Row(
                 children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _loading
-                          ? null
-                          : (_period == 'CUSTOM' ? _chooseRange : _chooseDate),
-                      icon: const Icon(Icons.calendar_month_outlined, size: 18),
-                      label: Text(
-                        _period == 'CUSTOM'
-                            ? 'Choose range'
-                            : _period == 'MONTH'
-                            ? 'Choose month'
-                            : 'Choose date',
+                  if (!_showingAccuracyHistory) ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _loading
+                            ? null
+                            : (_period == 'CUSTOM'
+                                  ? _chooseRange
+                                  : _chooseDate),
+                        icon: const Icon(
+                          Icons.calendar_month_outlined,
+                          size: 18,
+                        ),
+                        label: Text(
+                          _period == 'CUSTOM'
+                              ? 'Choose range'
+                              : _period == 'MONTH'
+                              ? 'Choose month'
+                              : 'Choose date',
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
+                    const SizedBox(width: 8),
+                  ],
                   Expanded(
                     child: OutlinedButton.icon(
                       onPressed: _loading ? null : _chooseCategory,
@@ -363,7 +402,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   padding: EdgeInsets.symmetric(vertical: 28),
                   child: Center(child: Text('Loading report…')),
                 ),
-              if (report != null && total != null) ...[
+              if (_showingAccuracy) ...[
+                const SizedBox(height: 12),
+                if (_period != 'CUSTOM' ||
+                    _showingAccuracyHistory ||
+                    (_fromDate != null && _toDate != null))
+                  PredictionAccuracySection(
+                    gateway: _gateway,
+                    filters: _accuracyFilters(),
+                    fullHistory: _fullAccuracyHistory,
+                    refreshVersion: _accuracyRefreshVersion,
+                  ),
+              ] else if (report != null && total != null) ...[
                 const SizedBox(height: 12),
                 Text(
                   singleDay
@@ -371,93 +421,153 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       : '${shortReportDate(report.filters.fromDate)} - ${shortReportDate(report.filters.toDate)}',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
-                Text(
-                  '${_quantity(total.resultCount)} completed category-days',
-                  style: Theme.of(context).textTheme.bodySmall,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${_quantity(total.resultCount)} completed category-days',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const BakeryStatusChip(
+                      'Simulated data',
+                      icon: Icons.science_outlined,
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 12),
-                if (rows.isEmpty)
-                  Column(
-                    children: [
-                      const SizedBox(height: 12),
-                      WasteTrendChart(report: report, weekly: _wasteTrendWeekly(report)),
-                      const SizedBox(height: 12),
-                      SuggestedActionsSection(title: 'Insights',
-                        result: report.suggestedActions),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: _exportMenu(),
-                      ),
-                    ],
-                  )
-                else ...[
-                  const SizedBox(height: 14),
+                if (_reportType == _ReportType.operational) ...[
                   Text(
                     'Period totals',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 8),
-                  _summaryCards(total),
-                  const SizedBox(height: 10),
-                  _operations(report),
+                  if (report.rows.isEmpty)
+                    const Text('No completed operations in this range.')
+                  else ...[
+                    _summaryCards(total),
+                    const SizedBox(height: 10),
+                    _operations(report),
+                    const SizedBox(height: 12),
+                    ReportQuantityChart(
+                      report: report,
+                      aggregateByCategory: true,
+                    ),
+                    _categoryRankings(report.rows),
+                  ],
                   const SizedBox(height: 12),
-                  WasteTrendChart(report: report, weekly: _wasteTrendWeekly(report)),
-                  const SizedBox(height: 12),
-                  SuggestedActionsSection(title: 'Insights',
-                    result: report.suggestedActions),
-                  const SizedBox(height: 12),
-                  PlanningComparisonSection(
-                    comparison: report.planningComparison),
-                  const SizedBox(height: 12),
-                  _disposalReasons(report),
-                  const SizedBox(height: 12),
-                  ReportQuantityChart(report: report),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Daily category records',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                      ),
-                      _exportMenu(),
-                    ],
+                  _recordActions(report),
+                ],
+                if (_reportType == _ReportType.waste) ...[
+                  WasteTrendChart(
+                    report: report,
+                    weekly: _wasteTrendWeekly(report),
                   ),
-                  for (final row in visible)
-                    _DailyRecordCard(
-                      row: row,
-                      singleDay: singleDay,
-                      money: _money,
-                      comparison: _comparison(row),
+                  if (report.rows.isNotEmpty) _wasteRates(total),
+                  _disposalReasons(report),
+                  if (_period != 'CUSTOM' && _today != null)
+                    WasteComparison(
+                      gateway: _gateway,
+                      report: report,
+                      period: _period,
+                      today: _today!,
                     ),
                 ],
-                if (pages > 1)
-                  Row(
-                    children: [
-                      TextButton(
-                        onPressed: _page > 0
-                            ? () => setState(() => _page--)
-                            : null,
-                        child: const Text('Previous'),
-                      ),
-                      Expanded(
-                        child: Text(
-                          'Page ${_page + 1} of $pages',
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: _page + 1 < pages
-                            ? () => setState(() => _page++)
-                            : null,
-                        child: const Text('Next'),
-                      ),
-                    ],
-                  ),
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _reportInfo() => IconButton(
+    tooltip: 'About report data',
+    icon: const Icon(Icons.info_outline),
+    onPressed: () => showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('About these reports'),
+        content: const Text(
+          'These reports show simulated operations. Financial values are for '
+          'reporting only. Sales may be limited by how much bread was produced.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _recordActions(BakeryReport report) => Card(
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          TextButton.icon(
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => DailyRecordsScreen(
+                  gateway: _gateway,
+                  filters: report.filters,
+                  categoryName: _selectedCategory,
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.list_alt_outlined),
+            label: const Text('View daily records'),
+          ),
+          _exportMenu(),
+        ],
+      ),
+    ),
+  );
+
+  Widget _categoryRankings(List<ReportRow> rows) {
+    final totals = <String, ({num surplus, num lostSales})>{};
+    for (final row in rows) {
+      final current = totals[row.breadCategoryName];
+      totals[row.breadCategoryName] = (
+        surplus: (current?.surplus ?? 0) + row.leftover,
+        lostSales: (current?.lostSales ?? 0) + (row.lostSales ?? 0),
+      );
+    }
+    Widget ranking(
+      String title,
+      num Function(({num surplus, num lostSales}) row) count,
+    ) {
+      final ranked =
+          totals.entries.where((entry) => count(entry.value) > 0).toList()
+            ..sort((a, b) {
+              final byCount = count(b.value).compareTo(count(a.value));
+              return byCount == 0 ? a.key.compareTo(b.key) : byCount;
+            });
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleSmall),
+          if (ranked.isEmpty) const Text('None recorded'),
+          for (final entry in ranked.take(3))
+            _Detail(entry.key, '${_quantity(count(entry.value))} units'),
+        ],
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            ranking('Most surplus', (row) => row.surplus),
+            const SizedBox(height: 12),
+            ranking('Most estimated lost sales', (row) => row.lostSales),
+          ],
         ),
       ),
     );
@@ -480,9 +590,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
           Icons.shopping_bag_outlined,
         ),
         _SummaryCard(
-          'Leftovers',
-          _quantity(total.leftover),
-          Icons.recycling_outlined,
+          'Produced units',
+          _quantity(total.produced),
+          Icons.bakery_dining_outlined,
         ),
         _SummaryCard('Revenue', _money(total.revenue), Icons.payments_outlined),
         _SummaryCard(
@@ -554,6 +664,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               LinearProgressIndicator(
                 value: maximum == 0 ? 0 : item.quantity / maximum,
               ),
+              if (item.quantity > 0) ..._disposalTip(report, item),
               const SizedBox(height: 10),
             ],
           ],
@@ -562,26 +673,80 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
+  List<Widget> _disposalTip(BakeryReport report, DisposalReasonTotal item) {
+    final reason = item.reasonCode ?? item.label.toUpperCase();
+    final (tip, detailLabel) = switch (reason) {
+      'DAMAGED' => (
+        'Review handling, storage and packaging for damaged bread.',
+        'Damaged',
+      ),
+      'EXPIRED' => (
+        'Review shelf life, storage and donation timing for expired bread.',
+        'Expired bread',
+      ),
+      _ => (null, null),
+    };
+    if (tip == null) return const [];
+    final evidence = [
+      for (final action in report.suggestedActions.actions)
+        if (action.kind == 'DISPOSAL')
+          for (final (label, value) in action.details)
+            if (label == detailLabel && value != '0 units')
+              (action.breadCategoryName ?? action.title, value),
+    ];
+    return [
+      const SizedBox(height: 6),
+      Text(tip, style: Theme.of(context).textTheme.bodySmall),
+      if (evidence.isNotEmpty)
+        TextButton(
+          onPressed: () => showDialog<void>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: Text('${item.label} disposal evidence'),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final (category, units) in evidence)
+                    _Detail(category, units),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Close'),
+                ),
+              ],
+            ),
+          ),
+          child: const Text('View evidence'),
+        ),
+    ];
+  }
+
+  Widget _wasteRates(ReportTotals total) => Card(
+    color: Colors.white,
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Waste rates', style: Theme.of(context).textTheme.titleMedium),
+          _Detail('Leftover rate', _rate(total.leftoverRatePct)),
+          _Detail('Discarded waste rate', _rate(total.discardedWasteRatePct)),
+        ],
+      ),
+    ),
+  );
+
   Widget _operations(BakeryReport report) {
     final total = report.totals;
-    final hasSameDay = report.rows.any(
-      (row) => row.forecastHorizon == 'SAME_DAY',
-    );
-    final sameDayError = report.rows
-        .where((row) => row.forecastHorizon == 'SAME_DAY')
-        .fold<num>(0, (sum, row) => sum + row.salesPredictionError);
-    final nextDayError = report.rows
-        .where((row) => row.forecastHorizon == 'NEXT_DAY')
-        .fold<num>(0, (sum, row) => sum + row.salesPredictionError);
     return Card(
       color: Colors.white,
       child: ExpansionTile(
         shape: const Border(),
         collapsedShape: const Border(),
         title: const Text('Operations details'),
-        subtitle: const Text(
-          'Production, allocations and reporting-only finances',
-        ),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         children: [
           Column(
@@ -589,28 +754,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
             children: [
               _Detail('Predicted units', _quantity(total.predictedUnitsSold)),
               _Detail('Produced units', _quantity(total.produced)),
-              _Detail('Simulated lost sales', _quantity(total.lostSales)),
-              _Detail('Estimated demand', _quantity(total.estimatedDemand)),
+              _Detail('Units sold', _quantity(total.unitsSold)),
+              _Detail('Estimated lost sales', _quantity(total.lostSales)),
               _Detail(
-                'Signed prediction error',
-                _quantity(total.salesPredictionError),
-              ),
-              if (hasSameDay) ...[
-                _Detail('Same-day signed error', _quantity(sameDayError)),
-                _Detail('Next-day signed error', _quantity(nextDayError)),
-              ],
-              const Divider(),
-              _Detail('Leftovers', _quantity(total.leftover)),
-              _Detail('Donation allocations (all statuses)', _quantity(total.donated)),
-              _Detail('Discarded', _quantity(total.wasted)),
-              _Detail(
-                'Still unallocated',
-                _quantity(total.remainingUnallocated),
-              ),
-              _Detail('Leftover rate', _rate(total.leftoverRatePct)),
-              _Detail(
-                'Discarded waste rate',
-                _rate(total.discardedWasteRatePct),
+                'Estimated customer demand',
+                _quantity(total.unitsSold + total.lostSales),
               ),
               _Detail('Sales fulfilment', _rate(total.salesFulfilmentPct)),
               const Divider(),
@@ -736,68 +884,6 @@ class _Detail extends StatelessWidget {
           ],
         );
       },
-    ),
-  );
-}
-
-class _DailyRecordCard extends StatelessWidget {
-  const _DailyRecordCard({
-    required this.row,
-    required this.singleDay,
-    required this.money,
-    required this.comparison,
-  });
-  final ReportRow row;
-  final bool singleDay;
-  final String Function(num) money;
-  final String comparison;
-  @override
-  Widget build(BuildContext context) => Card(
-    color: Colors.white,
-    child: ExpansionTile(
-      shape: const Border(),
-      collapsedShape: const Border(),
-      title: Text(row.breadCategoryName),
-      subtitle: Text(
-        '${singleDay ? '' : '${shortReportDate(row.date)} | '}'
-        '${row.unitsSold} sold | ${row.leftover} leftovers',
-      ),
-      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-      children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _Detail(
-              'Source',
-              row.simulationMethod == 'SYNTHETIC_HISTORICAL_REPLAY_V1'
-                  ? 'Historical simulated operations'
-                  : 'Simulated operations',
-            ),
-            _Detail(
-              'Forecast horizon',
-              row.forecastHorizon == 'SAME_DAY'
-                  ? 'Same-day estimate'
-                  : 'Next-day forecast',
-            ),
-            _Detail('Predicted', row.predictedUnitsSold.toString()),
-            _Detail('Produced', row.produced.toString()),
-            _Detail('Sold', row.unitsSold.toString()),
-            _Detail('Leftovers', row.leftover.toString()),
-            _Detail('Donation allocations (all statuses)', row.donated.toString()),
-            _Detail('Discarded', row.wasted.toString()),
-            _Detail(
-              'Signed prediction error',
-              row.salesPredictionError.toString(),
-            ),
-            _Detail('Revenue', money(row.revenue)),
-            _Detail('Production ingredient cost', money(row.ingredientCost)),
-            _Detail('Gross profit', money(row.grossProfit)),
-            _Detail('Comparable observation', comparison),
-          ],
-        ),
-        _Detail('Data origin', row.dataOrigin),
-        _Detail('Simulation method', row.simulationMethod),
-      ],
     ),
   );
 }

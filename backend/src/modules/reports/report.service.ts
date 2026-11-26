@@ -6,6 +6,7 @@ import { buildSuggestedActions, type SuggestionResult } from "./suggested-action
 import { buildTodayActions, type TodayActions } from "./today-actions.js";
 import { buildPlanningComparison, type PlanningComparison } from
   "./historical-planning-comparison.js";
+import { accuracyRanges, accuracySummary, monthlyAccuracy } from "./prediction-accuracy.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export type ReportPeriod = "DAY" | "WEEK" | "CUSTOM";
@@ -44,7 +45,7 @@ export type Report = {
 type DataRepo = Pick<ReportRepo, "getBakeryTimezone" | "list" | "categories" |
   "completedDonations" | "disposalReasonsByResult" | "todayAllocationEligibility"> &
   Partial<Pick<ReportRepo, "disposalByReason" | "historyBefore" |
-    "validDemandModelResults">>;
+    "validDemandModelResults" | "accuracyRows" | "listRecordPage">>;
 
 const reasonLabels: Record<string, string> = {
   OVERPRODUCTION: "Overproduction", EXPIRED: "Expired",
@@ -186,6 +187,34 @@ export class ReportService {
     ).ReportRepo();
   }
 
+  async predictionAccuracy(raw: unknown, fullHistory: boolean) {
+    const repo = await this.repo();
+    const today = bakeryDate(this.now(), await repo.getBakeryTimezone());
+    const query = raw as Record<string, unknown>;
+    if (!query || typeof query !== "object" || Array.isArray(query) ||
+        (fullHistory && Object.keys(query).some(key => key !== "breadCategoryId"))) {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid accuracy report filters.");
+    }
+    const period = query.period === "MONTH" ? "MONTH" : query.period ?? "DAY";
+    const filters = parseFilters(period === "MONTH" ? { ...query, period: "DAY" } : query, today);
+    const accuracyRows = repo.accuracyRows?.bind(repo);
+    if (!accuracyRows) throw new AppError(503, "PREDICTION_ACCURACY_UNAVAILABLE",
+      "Prediction accuracy is unavailable.");
+    if (fullHistory) {
+      return { months: monthlyAccuracy(await accuracyRows(null, today, filters.breadCategoryId)) };
+    }
+    const ranges = accuracyRanges(period as string, filters, today);
+    const summary = async (range: { fromDate: string; toDate: string }) => ({
+      fromDate: range.fromDate, toDate: range.toDate,
+      ...accuracySummary(await accuracyRows(range.fromDate,
+        range.toDate < today ? range.toDate : today, filters.breadCategoryId)),
+    });
+    const [selected, previous] = await Promise.all([
+      summary(ranges.selected), summary(ranges.previous),
+    ]);
+    return { selected, previous };
+  }
+
   async get(rawQuery: unknown): Promise<Report> {
     const repo = await this.repo();
     const timezone = await repo.getBakeryTimezone();
@@ -223,6 +252,30 @@ export class ReportService {
           report.totals.wasted) throw new Error("Disposal reason totals do not reconcile.");
     }
     return report;
+  }
+
+  async dailyRecords(raw: Record<string, unknown>) {
+    const { page: rawPage = "1", ...query } = raw;
+    if (typeof rawPage !== "string" || !/^[1-9]\d{0,5}$/.test(rawPage)) {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid daily records page.");
+    }
+    const page = Number(rawPage);
+    const pageSize = 25;
+    const repo = await this.repo();
+    const timezone = await repo.getBakeryTimezone();
+    const now = this.now();
+    const filters = parseFilters(query, bakeryDate(now, timezone));
+    if (!repo.listRecordPage) throw new AppError(503, "DAILY_RECORDS_UNAVAILABLE",
+      "Daily records are unavailable.");
+    const stored = await repo.listRecordPage(filters.fromDate, filters.toDate,
+      filters.breadCategoryId, (page - 1) * pageSize, pageSize + 1);
+    const visible = stored.slice(0, pageSize);
+    const completed = await repo.completedDonations(visible.map(row => row.dailyResultId));
+    return {
+      page,
+      hasMore: stored.length > pageSize,
+      rows: buildReport(filters, timezone, now.toISOString(), visible, completed).rows,
+    };
   }
 
   async todayActions(): Promise<TodayActions> {

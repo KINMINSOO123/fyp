@@ -134,9 +134,13 @@ void main() {
       );
       expect(find.text('Waste Trend'), findsOneWidget);
       expect(find.text('20'), findsOneWidget);
-      await tester.tap(find.byType(InkWell).first);
-      await tester.pump();
-      expect(find.textContaining('15 donated'), findsOneWidget);
+      await tester.ensureVisible(find.textContaining('Donated: 15 units'));
+      expect(find.textContaining('Donated: 15 units'), findsOneWidget);
+      expect(find.textContaining('Discarded: 5 units'), findsOneWidget);
+      expect(
+        find.textContaining('Pending allocation: 0 units'),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     },
   );

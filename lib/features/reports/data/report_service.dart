@@ -2,11 +2,18 @@ import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
 import '../domain/report_models.dart';
+import '../domain/prediction_accuracy.dart';
 
 abstract interface class ReportGateway {
   Future<BakeryReport> get(Map<String, String> filters);
   Future<List<ReportCategory>> categories();
+  Future<DailyRecordsPage> getDailyRecords(
+    ReportFilters filters, {
+    required int page,
+  });
   Future<String> export(Map<String, String> filters, String format);
+  Future<AccuracyComparison> getAccuracy(Map<String, String> filters);
+  Future<List<AccuracySample>> getAccuracyHistory(String? categoryId);
 }
 
 class ReportService implements ReportGateway {
@@ -38,6 +45,73 @@ class ReportService implements ReportGateway {
       throw const FormatException('Invalid today actions response.');
     }
     return TodayTaskSet.fromJson(data);
+  }
+
+  @override
+  Future<DailyRecordsPage> getDailyRecords(
+    ReportFilters filters, {
+    required int page,
+  }) async {
+    final response = await _apiClient.getJson(
+      _path('/api/reports/daily-records', {
+        'period': 'CUSTOM',
+        'fromDate': filters.fromDate,
+        'toDate': filters.toDate,
+        'breadCategoryId': ?filters.breadCategoryId,
+        'page': '$page',
+      }),
+    );
+    final data = response['data'];
+    if (data is! Map<String, dynamic> || data['page'] != page) {
+      throw const FormatException('Invalid daily records response.');
+    }
+    return DailyRecordsPage.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> _accuracy(
+    String path,
+    Map<String, String> filters,
+  ) async {
+    final response = await _apiClient.getJson(
+      _path(path, filters),
+      timeout: const Duration(seconds: 35),
+    );
+    final data = response['data'];
+    if (data is! Map<String, dynamic>) {
+      throw const FormatException('Invalid prediction accuracy response.');
+    }
+    return data;
+  }
+
+  @override
+  Future<AccuracyComparison> getAccuracy(Map<String, String> filters) async {
+    final data = await _accuracy('/api/reports/prediction-accuracy', filters);
+    final selected = data['selected'];
+    final previous = data['previous'];
+    if (selected is! Map<String, dynamic> ||
+        previous is! Map<String, dynamic>) {
+      throw const FormatException('Invalid prediction accuracy comparison.');
+    }
+    return AccuracyComparison(
+      selected: AccuracySample.fromJson(selected),
+      previous: AccuracySample.fromJson(previous),
+    );
+  }
+
+  @override
+  Future<List<AccuracySample>> getAccuracyHistory(String? categoryId) async {
+    final data = await _accuracy('/api/reports/prediction-accuracy/history', {
+      'breadCategoryId': ?categoryId,
+    });
+    final months = data['months'];
+    if (months is! List ||
+        months.any((item) => item is! Map<String, dynamic>)) {
+      throw const FormatException('Invalid prediction accuracy history.');
+    }
+    return [
+      for (final item in months)
+        AccuracySample.fromJson(item as Map<String, dynamic>, monthly: true),
+    ];
   }
 
   @override

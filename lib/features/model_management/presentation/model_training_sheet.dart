@@ -145,41 +145,48 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
                 const SizedBox(height: 12),
                 Card(
                   color: Colors.white,
-                  child: ExpansionTile(
-                    title: const Text('Data and provenance'),
-                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    expandedCrossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _detail(
-                        'Available history',
-                        '${category.historyStart ?? 'N/A'} '
-                            'to ${category.historyEnd ?? 'N/A'}',
-                      ),
-                      _detail(
-                        'Fitting data',
-                        '${category.fitStart ?? 'N/A'} to '
-                            '${category.fitEnd ?? 'N/A'} '
-                            '(${category.fitObservationCount ?? 'N/A'} observations)',
-                      ),
-                      _detail(
-                        'Reserved holdout',
-                        '${category.holdoutStart ?? 'N/A'} '
-                            'to ${category.holdoutEnd ?? 'N/A'} '
-                            '(${category.holdoutObservationCount ?? 'N/A'} observations)',
-                      ),
-                      _detail(
-                        'Actual transactions',
-                        '${category.originCounts?['ACTUAL_TRANSACTION'] ?? 0}',
-                      ),
-                      _detail(
-                        'Imported history',
-                        '${category.originCounts?['IMPORTED_HISTORICAL'] ?? 0}',
-                      ),
-                      _detail(
-                        'Simulated operations',
-                        '${category.originCounts?['SIMULATION_GENERATED'] ?? 0}',
-                      ),
-                    ],
+                  child: Theme(
+                    data: Theme.of(
+                      context,
+                    ).copyWith(dividerColor: Colors.transparent),
+                    child: ExpansionTile(
+                      shape: const Border(),
+                      collapsedShape: const Border(),
+                      title: const Text('Data and provenance'),
+                      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _detail(
+                          'Available history',
+                          '${category.historyStart ?? 'N/A'} '
+                              'to ${category.historyEnd ?? 'N/A'}',
+                        ),
+                        _detail(
+                          'Fitting data',
+                          '${category.fitStart ?? 'N/A'} to '
+                              '${category.fitEnd ?? 'N/A'} '
+                              '(${category.fitObservationCount ?? 'N/A'} observations)',
+                        ),
+                        _detail(
+                          'Reserved holdout',
+                          '${category.holdoutStart ?? 'N/A'} '
+                              'to ${category.holdoutEnd ?? 'N/A'} '
+                              '(${category.holdoutObservationCount ?? 'N/A'} observations)',
+                        ),
+                        _detail(
+                          'Actual transactions',
+                          '${category.originCounts?['ACTUAL_TRANSACTION'] ?? 0}',
+                        ),
+                        _detail(
+                          'Imported history',
+                          '${category.originCounts?['IMPORTED_HISTORICAL'] ?? 0}',
+                        ),
+                        _detail(
+                          'Simulated operations',
+                          '${category.originCounts?['SIMULATION_GENERATED'] ?? 0}',
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],

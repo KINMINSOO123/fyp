@@ -27,8 +27,13 @@ String shortReportDate(String iso) {
 }
 
 class ReportQuantityChart extends StatefulWidget {
-  const ReportQuantityChart({required this.report, super.key});
+  const ReportQuantityChart({
+    required this.report,
+    this.aggregateByCategory = false,
+    super.key,
+  });
   final BakeryReport report;
+  final bool aggregateByCategory;
 
   @override
   State<ReportQuantityChart> createState() => _ReportQuantityChartState();
@@ -40,7 +45,10 @@ class _ReportQuantityChartState extends State<ReportQuantityChart> {
   @override
   void didUpdateWidget(covariant ReportQuantityChart oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.report != widget.report) _selected = null;
+    if (oldWidget.report != widget.report ||
+        oldWidget.aggregateByCategory != widget.aggregateByCategory) {
+      _selected = null;
+    }
   }
 
   @override
@@ -48,6 +56,7 @@ class _ReportQuantityChartState extends State<ReportQuantityChart> {
     final report = widget.report;
     if (report.rows.isEmpty) return const SizedBox.shrink();
     final singleDay = report.filters.fromDate == report.filters.toDate;
+    final byCategory = singleDay || widget.aggregateByCategory;
     return Card(
       color: Colors.white,
       child: Padding(
@@ -61,7 +70,7 @@ class _ReportQuantityChartState extends State<ReportQuantityChart> {
             ),
             const SizedBox(height: 4),
             Text(
-              singleDay ? 'By bread category' : 'Daily completed results',
+              byCategory ? 'By bread category' : 'Daily completed results',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
@@ -74,19 +83,28 @@ class _ReportQuantityChartState extends State<ReportQuantityChart> {
               ],
             ),
             const SizedBox(height: 12),
-            if (singleDay) _dailyBars(report.rows) else _trend(report),
+            if (byCategory) _categoryBars(report.rows) else _trend(report),
           ],
         ),
       ),
     );
   }
 
-  Widget _dailyBars(List<ReportRow> rows) {
-    final maximum = rows.fold<double>(
+  Widget _categoryBars(List<ReportRow> rows) {
+    final totals = <String, (num, num)>{};
+    for (final row in rows) {
+      final (produced, sold) = totals[row.breadCategoryName] ?? (0, 0);
+      totals[row.breadCategoryName] = (
+        produced + row.produced,
+        sold + row.unitsSold,
+      );
+    }
+    final categories = totals.entries.toList();
+    final maximum = categories.fold<double>(
       0,
-      (value, row) => math.max(
+      (value, category) => math.max(
         value,
-        math.max(row.produced.toDouble(), row.unitsSold.toDouble()),
+        math.max(category.value.$1.toDouble(), category.value.$2.toDouble()),
       ),
     );
     final scale = math.max(1.0, maximum);
@@ -103,14 +121,15 @@ class _ReportQuantityChartState extends State<ReportQuantityChart> {
         ),
         const SizedBox(height: 4),
         SizedBox(
-          height: math.min(310.0, rows.length * 65.0),
+          height: math.min(310.0, categories.length * 65.0),
           child: ListView.builder(
-            itemCount: rows.length,
+            primary: false,
+            itemCount: categories.length,
             itemBuilder: (context, index) {
-              final row = rows[index];
+              final category = categories[index];
+              final (produced, sold) = category.value;
               return Tooltip(
-                message:
-                    '${row.breadCategoryName}\nProduced ${row.produced} · Sold ${row.unitsSold}',
+                message: '${category.key}\nProduced $produced · Sold $sold',
                 child: InkWell(
                   onTap: () => setState(() => _selected = index),
                   child: Padding(
@@ -119,14 +138,14 @@ class _ReportQuantityChartState extends State<ReportQuantityChart> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          row.breadCategoryName,
+                          category.key,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 3),
-                        _bar(row.produced.toDouble() / scale, _producedColor),
+                        _bar(produced / scale, _producedColor),
                         const SizedBox(height: 3),
-                        _bar(row.unitsSold.toDouble() / scale, _soldColor),
+                        _bar(sold / scale, _soldColor),
                       ],
                     ),
                   ),
@@ -135,12 +154,12 @@ class _ReportQuantityChartState extends State<ReportQuantityChart> {
             },
           ),
         ),
-        if (_selected != null && _selected! < rows.length)
+        if (_selected != null && _selected! < categories.length)
           Padding(
             padding: const EdgeInsets.only(top: 7),
             child: Text(
-              '${rows[_selected!].breadCategoryName}: '
-              '${rows[_selected!].produced} produced, ${rows[_selected!].unitsSold} sold',
+              '${categories[_selected!].key}: '
+              '${categories[_selected!].value.$1} produced, ${categories[_selected!].value.$2} sold',
             ),
           ),
       ],

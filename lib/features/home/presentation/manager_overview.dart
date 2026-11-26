@@ -51,6 +51,8 @@ class _ManagerOverviewState extends State<ManagerOverview> {
   List<DailyPrediction>? _tomorrowPredictions;
   RecommendationPlan? _tomorrowPlan;
   RecommendationPlan? _todayPlan;
+  bool _todayPlanFailed = false;
+  bool _todayPlanLoading = false;
   SimulationResult? _todayResult;
   int? _lowStock;
   int? _expiringBatches;
@@ -108,6 +110,33 @@ class _ManagerOverviewState extends State<ManagerOverview> {
     return null;
   }
 
+  Future<void> _loadTodayPlan(String date, int sequence) async {
+    setState(() {
+      _todayPlanLoading = true;
+      _todayPlanFailed = false;
+    });
+    RecommendationPlan? plan;
+    var failed = false;
+    try {
+      final predictions = await _predictions.getByDate(date);
+      if (predictions.isNotEmpty) {
+        final loaded = await _plans.getPlan(date);
+        if (loaded.targetDate != date) {
+          throw const FormatException('Unexpected production plan date.');
+        }
+        plan = loaded;
+      }
+    } catch (_) {
+      failed = true;
+    }
+    if (!mounted || sequence != _loadSequence) return;
+    setState(() {
+      _todayPlan = plan;
+      _todayPlanFailed = failed;
+      _todayPlanLoading = false;
+    });
+  }
+
   Future<void> _load() async {
     final sequence = ++_loadSequence;
     _rolloverTimer?.cancel();
@@ -118,6 +147,8 @@ class _ManagerOverviewState extends State<ManagerOverview> {
       _tomorrowPredictions = null;
       _tomorrowPlan = null;
       _todayPlan = null;
+      _todayPlanFailed = false;
+      _todayPlanLoading = false;
       _todayResult = null;
       _lowStock = null;
       _expiringBatches = null;
@@ -151,11 +182,11 @@ class _ManagerOverviewState extends State<ManagerOverview> {
       if (sequence == _loadSequence) _errors.add('expiring batches');
       batchesLoaded = false;
     }
-    final result = await _try('POS', () => _pos.getResult(today));
+    final response = await _try('POS', () => _pos.getResult(today));
+    final result = response?.isCompleteFor(today) == true ? response : null;
     final todayTasks = await _try('today actions', _reports.getTodayActions);
-    final todayPlan = result == null
-        ? await _try('today plan', () => _plans.getPlan(today))
-        : null;
+    if (!mounted || sequence != _loadSequence) return;
+    if (result == null) await _loadTodayPlan(today, sequence);
     final alerts = await _try(
       'alerts',
       () => _notifications.list(unreadOnly: true),
@@ -171,7 +202,6 @@ class _ManagerOverviewState extends State<ManagerOverview> {
     setState(() {
       _tomorrowPredictions = predictions;
       _tomorrowPlan = plan;
-      _todayPlan = todayPlan;
       _todayResult = result;
       _todayTasks = todayTasks?.date == today ? todayTasks : null;
       if (todayTasks != null && todayTasks.date != today) {
@@ -464,10 +494,14 @@ class _ManagerOverviewState extends State<ManagerOverview> {
         ? 'View completed simulation'
         : posUnavailable
         ? 'Retry POS status'
-        : _todayPlan == null
-        ? 'Review today’s prediction and plan'
+        : _todayPlanFailed
+        ? 'Couldn’t load today’s plan'
+        : _todayPlanLoading || _loading
+        ? 'Loading today’s plan…'
+        : _todayPlan == null || _todayPlan!.entries.isEmpty
+        ? 'No production plan for today'
         : _todayPlan!.entries.any((e) => e.state == PlanningState.unconfirmed)
-        ? 'Confirm today’s production'
+        ? 'Plan not confirmed'
         : 'Start POS simulation';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -533,7 +567,7 @@ class _ManagerOverviewState extends State<ManagerOverview> {
           ),
           _summary(
             'Leftovers',
-            result == null ? 'Unavailable' : '$leftovers',
+            result == null ? '—' : '$leftovers',
             result == null
                 ? (posUnavailable
                       ? 'Status unavailable'
@@ -562,14 +596,19 @@ class _ManagerOverviewState extends State<ManagerOverview> {
                   ? (posUnavailable
                         ? 'POS status unavailable'
                         : 'POS not completed')
-                  : 'POS completed · simulated',
+                  : 'POS completed',
             ),
             subtitle: Text(
               result == null
                   ? nextAction
                   : 'Revenue RM ${revenue!.toStringAsFixed(2)} · $leftovers leftovers',
             ),
-            trailing: const Icon(Icons.chevron_right),
+            trailing: result == null && _todayPlanFailed && !posUnavailable
+                ? TextButton(
+                    onPressed: () => _loadTodayPlan(widget.today, _loadSequence),
+                    child: const Text('Retry'),
+                  )
+                : const Icon(Icons.chevron_right),
             onTap: () => widget.open('pos'),
           ),
         ),

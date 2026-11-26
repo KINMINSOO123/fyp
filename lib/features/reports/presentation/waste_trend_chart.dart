@@ -126,15 +126,11 @@ class WasteTrendChart extends StatefulWidget {
 }
 
 class _WasteTrendChartState extends State<WasteTrendChart> {
-  int? _selected;
-
   @override
   void didUpdateWidget(covariant WasteTrendChart oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.report != widget.report ||
-        oldWidget.weekly != widget.weekly) {
-      _selected = null;
-    }
+        oldWidget.weekly != widget.weekly) {}
   }
 
   @override
@@ -160,18 +156,18 @@ class _WasteTrendChartState extends State<WasteTrendChart> {
             else if (data.surplus == 0)
               const Padding(
                 padding: EdgeInsets.only(top: 14),
-                child: Text('No surplus in these completed results.'),
+                child: Text('No surplus in this period'),
               )
             else ...[
               const SizedBox(height: 12),
-              const Wrap(
-                spacing: 12,
-                runSpacing: 5,
-                children: [
-                  _Legend('Donated', _donatedColor),
-                  _Legend('Discarded', _discardedColor),
-                  _Legend('To allocate', _unallocatedColor),
-                ],
+              Text(
+                'Surplus Allocation',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              Text(
+                widget.report.filters.fromDate == widget.report.filters.toDate
+                    ? widget.report.filters.fromDate
+                    : '${widget.report.filters.fromDate} – ${widget.report.filters.toDate}',
               ),
               if (data.unfinishedDonationUnits > 0)
                 Padding(
@@ -182,7 +178,7 @@ class _WasteTrendChartState extends State<WasteTrendChart> {
                   ),
                 ),
               const SizedBox(height: 12),
-              _bars(data),
+              _allocationDonut(data),
             ],
           ],
         ),
@@ -220,128 +216,71 @@ class _WasteTrendChartState extends State<WasteTrendChart> {
     },
   );
 
-  Widget _bars(WasteTrendData data) {
-    final maximum = math.max(
-      1,
-      data.points.fold<int>(
-        0,
-        (value, point) => math.max(value, point.surplus),
-      ),
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = math.max(
-          48.0,
-          (constraints.maxWidth - 24) / math.max(1, data.points.length),
-        );
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '$maximum units',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  for (var index = 0; index < data.points.length; index++)
-                    SizedBox(
-                      width: width,
-                      child: _bar(data.points[index], index, maximum),
-                    ),
-                ],
-              ),
-            ),
-            Text('0', style: Theme.of(context).textTheme.bodySmall),
-            if (_selected != null && _selected! < data.points.length)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(_details(data.points[_selected!])),
-              ),
-          ],
-        );
-      },
-    );
-  }
+  Widget _allocationDonut(WasteTrendData data) {
+    final pending = data.surplus - data.donated - data.discarded;
+    String value(int quantity) {
+      final percentage = quantity / data.surplus * 100;
+      return '$quantity units · ${percentage == percentage.roundToDouble() ? percentage.toStringAsFixed(0) : percentage.toStringAsFixed(1)}%';
+    }
 
-  Widget _bar(WasteTrendPoint point, int index, int maximum) {
-    final barHeight = point.hasCompleted ? 130 * point.surplus / maximum : 0.0;
-    final label = widget.weekly && point.start != point.end
-        ? '${_short(point.start)}–${_short(point.end)}'
-        : _short(point.start);
-    return Tooltip(
-      message: _details(point),
-      child: InkWell(
-        onTap: () => setState(() => _selected = index),
-        child: Column(
-          children: [
-            SizedBox(
-              height: 140,
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: point.hasCompleted
-                    ? Container(
-                        width: 28,
-                        height: math.max(2, barHeight),
-                        decoration: BoxDecoration(
-                          border: Border.all(color: const Color(0xFFE1D4C8)),
-                          borderRadius: BorderRadius.circular(3),
+    return Column(
+      children: [
+        Center(
+          child: SizedBox(
+            width: 260,
+            height: 260,
+            child: Semantics(
+              label: 'Surplus allocation: ${data.surplus} units',
+              child: CustomPaint(
+                painter: _AllocationPainter([
+                  data.donated,
+                  data.discarded,
+                  pending,
+                ], data.surplus),
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(40),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '${data.surplus} units',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.titleLarge,
                         ),
-                        child: point.surplus == 0
-                            ? null
-                            : Column(
-                                children: [
-                                  _segment(
-                                    point.toAllocate / point.surplus,
-                                    _unallocatedColor,
-                                  ),
-                                  _segment(
-                                    point.discarded / point.surplus,
-                                    _discardedColor,
-                                  ),
-                                  _segment(
-                                    point.donated / point.surplus,
-                                    _donatedColor,
-                                  ),
-                                ],
-                              ),
-                      )
-                    : const Text('—'),
+                        const Text(
+                          'Total surplus',
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
-            const SizedBox(height: 5),
-            Text(
-              label,
-              maxLines: 2,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.labelSmall,
-            ),
-          ],
+          ),
         ),
-      ),
+        for (final entry in [
+          ('Donated', data.donated, _donatedColor),
+          ('Discarded', data.discarded, _discardedColor),
+          ('Pending allocation', pending, _unallocatedColor),
+        ])
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Container(width: 12, height: 12, color: entry.$3),
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: Text('${entry.$1}: ${value(entry.$2)}')),
+              ],
+            ),
+          ),
+      ],
     );
-  }
-
-  Widget _segment(double fraction, Color color) => Expanded(
-    flex: math.max(0, (fraction * 10000).round()),
-    child: ColoredBox(color: color),
-  );
-
-  String _details(WasteTrendPoint point) {
-    final date = point.start == point.end
-        ? point.start
-        : '${point.start} to ${point.end}';
-    return point.hasCompleted
-        ? '$date: ${point.surplus} surplus · ${point.donated} donated · '
-              '${point.discarded} discarded · ${point.toAllocate} to allocate'
-        : '$date: No completed operations';
-  }
-
-  String _short(String iso) {
-    final date = DateTime.parse(iso);
-    return '${date.day}/${date.month}';
   }
 }
 
@@ -370,17 +309,31 @@ class _WasteTotal extends StatelessWidget {
   );
 }
 
-class _Legend extends StatelessWidget {
-  const _Legend(this.label, this.color);
-  final String label;
-  final Color color;
+class _AllocationPainter extends CustomPainter {
+  _AllocationPainter(this.quantities, this.total);
+  final List<int> quantities;
+  final int total;
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Container(width: 12, height: 12, color: color),
-      const SizedBox(width: 4),
-      Text(label, style: Theme.of(context).textTheme.bodySmall),
-    ],
-  );
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromLTWH(18, 18, size.width - 36, size.height - 36);
+    var start = -math.pi / 2;
+    const colors = [_donatedColor, _discardedColor, _unallocatedColor];
+    for (var i = 0; i < quantities.length; i++) {
+      final sweep = total == 0 ? 0.0 : quantities[i] / total * 2 * math.pi;
+      canvas.drawArc(
+        rect,
+        start,
+        sweep,
+        false,
+        Paint()
+          ..color = colors[i]
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 28,
+      );
+      start += sweep;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _AllocationPainter oldDelegate) => true;
 }

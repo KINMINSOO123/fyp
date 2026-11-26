@@ -27,6 +27,7 @@ import '../../administration/presentation/ai_suggestions_screen.dart';
 import 'manager_overview.dart';
 import 'manager_more_screen.dart';
 import 'admin_overview.dart';
+import 'role_navigation_controller.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -90,10 +91,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return parts.take(2).map((part) => part[0].toUpperCase()).join();
   }
 
-  Future<void> _openPage(Widget page) =>
+  Future<void> _pushPage(Widget page) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
 
+  Future<void> _openPage(Widget page) async {
+    final current =
+        RoleNavigationController.instance.state.value?.selectedIndex ?? 0;
+    final target = _navigationIndex(page);
+    RoleNavigationController.instance.select(target);
+    await _pushPage(page);
+    if (mounted) RoleNavigationController.instance.select(current);
+  }
+
+  int _navigationIndex(Widget page) {
+    if (widget.profile.role == UserRole.bakeryManager) {
+      if (page is PredictionScreen) return 1;
+      if (page is ProductionPlanningScreen) return 2;
+      if (page is PosSimulationScreen) return 3;
+      return page is HomeScreen ? 0 : 4;
+    }
+    if (page is InventoryAdminScreen) return 1;
+    if (page is ModelListScreen) return 2;
+    if (page is ReportsScreen) return 3;
+    if (page is SettingsScreen ||
+        page is CalendarScreen ||
+        page is AuditScreen ||
+        page is UserListScreen ||
+        page is AiSuggestionsScreen ||
+        page is CharityPartnersScreen ||
+        page is RestockAdminScreen ||
+        page is NotificationsScreen ||
+        page is ProfileScreen ||
+        page is PredictionScreen ||
+        page is PosSimulationScreen ||
+        page is LeftoverManagementScreen) {
+      return 4;
+    }
+    return 0;
+  }
+
+  Future<void> _openRolePage(Widget page, int index) async {
+    RoleNavigationController.instance.select(index);
+    await _pushPage(page);
+    if (mounted) RoleNavigationController.instance.select(0);
+    if (mounted && page is PosSimulationScreen) {
+      setState(() => _overviewRefresh++);
+    }
+  }
+
   Future<void> _signOut() async {
+    RoleNavigationController.instance.clear();
     final channel = _notificationChannel;
     if (channel != null) {
       await Supabase.instance.client.removeChannel(channel);
@@ -104,6 +151,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _openNavigation(int index) {
+    final navigator = Navigator.of(context);
+    navigator.popUntil((route) => route.isFirst);
+    RoleNavigationController.instance.select(index);
     if (index == 0) return;
     final manager = widget.profile.role == UserRole.bakeryManager;
     final page = manager
@@ -119,10 +169,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         : switch (index) {
             1 => const InventoryAdminScreen(role: UserRole.systemAdministrator),
             2 => const ModelListScreen(),
-            3 => const ReportsScreen(),
+            3 => const ReportsScreen(showPredictionAccuracy: false),
             _ => const SettingsScreen(),
           };
-    _openPage(page);
+    Future<void>.delayed(Duration.zero, () => _openRolePage(page, index));
   }
 
   @override
@@ -156,12 +206,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           },
         )
         .subscribe();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          widget.sessionController.status != SessionStatus.authenticated) {
+        return;
+      }
+      RoleNavigationController.instance.configure(
+        destinations: widget.profile.role == UserRole.bakeryManager
+            ? _managerDestinations
+            : _adminDestinations,
+        onSelected: _openNavigation,
+      );
+    });
   }
 
-  Future<void> _openNotifications() => Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => NotificationsScreen(userId: widget.profile.userId),
-    ),
+  Future<void> _openNotifications() => _openPage(
+    NotificationsScreen(userId: widget.profile.userId),
   );
 
   Future<void> _openManagerDestination(String destination) async {
@@ -200,25 +260,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openManagerTodayAction(
-      String destination, String? categoryName) async {
+    String destination,
+    String? categoryName,
+  ) async {
     final today = _bakeryToday;
     if (today == null) return;
-    final tomorrow = DateTime.parse(today).add(const Duration(days: 1))
-        .toIso8601String().substring(0, 10);
+    final tomorrow = DateTime.parse(
+      today,
+    ).add(const Duration(days: 1)).toIso8601String().substring(0, 10);
     final page = switch (destination) {
       'leftovers' => LeftoverManagementScreen(
-          role: UserRole.bakeryManager,
-          initialDate: today,
-          initialCategoryName: categoryName,
-        ),
+        role: UserRole.bakeryManager,
+        initialDate: today,
+        initialCategoryName: categoryName,
+      ),
       'plan' => ProductionPlanningScreen(
-          initialDate: tomorrow,
-          initialCategoryName: categoryName,
-        ),
+        initialDate: tomorrow,
+        initialCategoryName: categoryName,
+      ),
       _ => PredictionScreen(
-          role: UserRole.bakeryManager,
-          initialDate: tomorrow,
-        ),
+        role: UserRole.bakeryManager,
+        initialDate: tomorrow,
+      ),
     };
     await _openPage(page);
     if (mounted) await _loadBakeryDate();
@@ -432,13 +495,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           'Manage user accounts, assigned roles and account status.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const UserListScreen(),
-                            ),
-                          );
-                        },
+                        onTap: () => _openPage(const UserListScreen()),
                       ),
                     ),
                   const SizedBox(height: 16),
@@ -452,11 +509,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           'Edit validated bakery details and prediction factors.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const SettingsScreen(),
-                          ),
-                        ),
+                        onTap: () => _openPage(const SettingsScreen()),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -468,11 +521,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           'View KL holidays and refresh published calendar data.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const CalendarScreen(),
-                          ),
-                        ),
+                        onTap: () => _openPage(const CalendarScreen()),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -491,11 +540,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           'Review recorded user and system actions.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const AuditScreen(),
-                          ),
-                        ),
+                        onTap: () => _openPage(const AuditScreen()),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -507,13 +552,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           'Manage catalogue and ingredients; view batches.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const InventoryAdminScreen(),
-                            ),
-                          );
-                        },
+                        onTap: () => _openPage(
+                          const InventoryAdminScreen(
+                            role: UserRole.systemAdministrator,
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -525,11 +568,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           'View historical manager restock requests.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const RestockAdminScreen(),
-                          ),
-                        ),
+                        onTap: () => _openPage(const RestockAdminScreen()),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -541,13 +580,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           'Train, evaluate and manage model versions.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const ModelListScreen(),
-                            ),
-                          );
-                        },
+                        onTap: () => _openPage(const ModelListScreen()),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -563,14 +596,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             : 'Review saved next-day predictions.',
                       ),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: () async {
-                        await Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) =>
-                                PredictionScreen(role: profile.role),
-                          ),
-                        );
-                      },
+                      onTap: () => _openPage(
+                        PredictionScreen(role: profile.role),
+                      ),
                     ),
                   ),
                   if (profile.role == UserRole.bakeryManager) ...[
@@ -583,13 +611,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           'Review shared stock and confirm next-day production.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const ProductionPlanningScreen(),
-                            ),
-                          );
-                        },
+                        onTap: () =>
+                            _openPage(const ProductionPlanningScreen()),
                       ),
                     ),
                   ],
@@ -604,14 +627,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             : 'Review completed simulated sales.',
                       ),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: () async {
-                        await Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) =>
-                                PosSimulationScreen(role: profile.role),
-                          ),
-                        );
-                      },
+                      onTap: () => _openPage(
+                        PosSimulationScreen(role: profile.role),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -625,14 +643,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             : 'Review completed leftover allocations.',
                       ),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: () async {
-                        await Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) =>
-                                LeftoverManagementScreen(role: profile.role),
-                          ),
-                        );
-                      },
+                      onTap: () => _openPage(
+                        LeftoverManagementScreen(role: profile.role),
+                      ),
                     ),
                   ),
                   if (profile.role == UserRole.systemAdministrator) ...[
@@ -645,13 +658,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           'Add, update and deactivate donation partners.',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const CharityPartnersScreen(),
-                            ),
-                          );
-                        },
+                        onTap: () =>
+                            _openPage(const CharityPartnersScreen()),
                       ),
                     ),
                   ],
@@ -664,13 +672,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         'Review simulated results and save filtered CSV or PDF reports.',
                       ),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: () async {
-                        await Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const ReportsScreen(),
-                          ),
-                        );
-                      },
+                      onTap: () => _openPage(ReportsScreen(
+                        showPredictionAccuracy: profile.role == UserRole.bakeryManager,
+                      )),
                     ),
                   ),
                 ],
@@ -683,61 +687,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: 0,
-        onDestinationSelected: _openNavigation,
-        destinations: profile.role == UserRole.bakeryManager
-            ? const [
-                NavigationDestination(
-                  icon: Icon(Icons.home_outlined),
-                  selectedIcon: Icon(Icons.home),
-                  label: 'Home',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.auto_graph_outlined),
-                  selectedIcon: Icon(Icons.auto_graph),
-                  label: 'Prediction',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.event_note_outlined),
-                  label: 'Plan',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.play_circle_outline),
-                  label: 'POS',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.more_horiz),
-                  label: 'More',
-                ),
-              ]
-            : const [
-                NavigationDestination(
-                  icon: Icon(Icons.home_outlined),
-                  selectedIcon: Icon(Icons.home),
-                  label: 'Home',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.inventory_2_outlined),
-                  label: 'Inventory',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.model_training_outlined),
-                  label: 'Models',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.bar_chart_outlined),
-                  label: 'Reports',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.settings_outlined),
-                  label: 'Settings',
-                ),
-              ],
-      ),
     );
   }
 }
+
+const _managerDestinations = [
+  NavigationDestination(
+    icon: Icon(Icons.home_outlined),
+    selectedIcon: Icon(Icons.home),
+    label: 'Home',
+  ),
+  NavigationDestination(
+    icon: Icon(Icons.auto_graph_outlined),
+    selectedIcon: Icon(Icons.auto_graph),
+    label: 'Prediction',
+  ),
+  NavigationDestination(icon: Icon(Icons.event_note_outlined), label: 'Plan'),
+  NavigationDestination(icon: Icon(Icons.play_circle_outline), label: 'POS'),
+  NavigationDestination(icon: Icon(Icons.more_horiz), label: 'More'),
+];
+const _adminDestinations = [
+  NavigationDestination(
+    icon: Icon(Icons.home_outlined),
+    selectedIcon: Icon(Icons.home),
+    label: 'Home',
+  ),
+  NavigationDestination(
+    icon: Icon(Icons.inventory_2_outlined),
+    label: 'Inventory',
+  ),
+  NavigationDestination(
+    icon: Icon(Icons.model_training_outlined),
+    label: 'Models',
+  ),
+  NavigationDestination(icon: Icon(Icons.bar_chart_outlined), label: 'Reports'),
+  NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Settings'),
+];
 
 String formatBakeryDate(String isoDate) {
   if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(isoDate)) {

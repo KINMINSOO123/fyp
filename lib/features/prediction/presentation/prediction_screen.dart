@@ -192,7 +192,9 @@ class _PredictionScreenState extends State<PredictionScreen> {
                     : isToday
                     ? 'Today · Same-day estimate'
                     : 'Selected bakery date',
-                style: Theme.of(context).textTheme.labelLarge,
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurface,
+                ),
               ),
               Text(
                 _selectedDate ?? (_loading ? 'Loading...' : 'Unavailable'),

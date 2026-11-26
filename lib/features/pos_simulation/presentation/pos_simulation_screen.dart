@@ -52,7 +52,9 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
   bool get _ready =>
       _manager &&
       _date == _today &&
-      _result?.items.isEmpty == true &&
+      _result != null &&
+      _result!.date == _today &&
+      !_result!.isCompleteFor(_result!.date) &&
       _plan != null &&
       !_plan!.hasShortage &&
       _plan!.entries.isNotEmpty &&
@@ -99,7 +101,7 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
       RecommendationPlan? plan;
       String? issue;
       var missingPrediction = false;
-      if (_manager && result.items.isEmpty) {
+      if (_manager && !result.isCompleteFor(date)) {
         if (date == today) {
           try {
             missingPrediction = (await _predictionGateway.getByDate(
@@ -213,7 +215,29 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
         }).toList() ??
         <SimulationItem>[];
     return Scaffold(
-      appBar: AppBar(title: const Text('POS Simulation')),
+      appBar: AppBar(
+        title: const Text('POS Simulation'),
+        actions: [
+          IconButton(
+            tooltip: 'About this simulation',
+            icon: const Icon(Icons.error_outline),
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                content: const Text(
+                  'This is a demo simulation. No real customer transactions are recorded.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Close'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: () => _load(_date),
@@ -247,9 +271,6 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
                 ),
               ),
               const SizedBox(height: 8),
-              const BakeryNotice(
-                'Demo simulation · No real customer transactions.',
-              ),
               if (_loading || _running) ...[
                 const SizedBox(height: 16),
                 const LinearProgressIndicator(),
@@ -276,7 +297,7 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
                   ),
                 ),
               ],
-              if (result != null && result.items.isNotEmpty) ...[
+              if (result != null && result.isCompleteFor(_date ?? '')) ...[
                 BakerySectionHeader(
                   'Completed · ${result.items.length} categories',
                 ),

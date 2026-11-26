@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../home/presentation/home_screen.dart';
+import '../../home/presentation/role_navigation_controller.dart';
 import '../application/session_controller.dart';
 import 'login_screen.dart';
 
@@ -21,11 +22,22 @@ class _AuthGateState extends State<AuthGate> {
     super.initState();
 
     _sessionController = SessionController();
+    _sessionController.addListener(_syncNavigation);
     unawaited(_sessionController.initialize());
+  }
+
+  void _syncNavigation() {
+    final status = _sessionController.status;
+    if (status != SessionStatus.authenticated &&
+        status != SessionStatus.signingOut) {
+      RoleNavigationController.instance.clear();
+    }
   }
 
   @override
   void dispose() {
+    _sessionController.removeListener(_syncNavigation);
+    RoleNavigationController.instance.clear();
     _sessionController.dispose();
     super.dispose();
   }

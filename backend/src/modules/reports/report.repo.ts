@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "../../config/supabase.js";
 import { AppError } from "../../shared/AppError.js";
 import { DailySalesRecordRepo } from "../prediction/daily-sales-record.repo.js";
+import { matchedForecastError, type AccuracyRow } from "./prediction-accuracy.js";
 
 export interface StoredReportRow {
   dailyResultId: string;
@@ -118,6 +119,40 @@ function rowOf(row: Record<string, unknown>): StoredReportRow {
 }
 
 export class ReportRepo {
+  async accuracyRows(fromDate: string | null, toDate: string,
+    breadCategoryId: string | null): Promise<AccuracyRow[]> {
+    const rows: AccuracyRow[] = [];
+    const pageSize = 500;
+    // daily_results is written by the atomic POS transaction. Its composite
+    // foreign key links the exact forecast for that date and category.
+    for (let offset = 0; ; offset += pageSize) {
+      let query = supabaseAdmin.from("daily_results").select(
+        "id,result_date,bread_category_id,prediction_id,created_at,predicted_units_sold,units_sold,lost_sales,prediction:daily_predictions!daily_results_prediction_context_fk(id,target_date,bread_category_id,created_at,predicted_units_sold)")
+        .lte("result_date", toDate);
+      if (fromDate) query = query.gte("result_date", fromDate);
+      if (breadCategoryId) query = query.eq("bread_category_id", breadCategoryId);
+      const { data, error } = await query
+        .order("result_date").order("id").range(offset, offset + pageSize - 1);
+      if (error || !data) throw new AppError(503, "PREDICTION_ACCURACY_UNAVAILABLE",
+        "Unable to load linked forecasts and completed simulations.");
+      for (const row of data) {
+        // Untyped PostgREST clients infer an array for some embedded relations.
+        const prediction = Array.isArray(row.prediction) ? row.prediction[0] : row.prediction;
+        rows.push({ date: row.result_date, absoluteError: matchedForecastError({
+          date: row.result_date, categoryId: row.bread_category_id,
+          createdAt: row.created_at, predictionId: row.prediction_id,
+          savedPrediction: row.predicted_units_sold, unitsSold: row.units_sold,
+          lostSales: row.lost_sales,
+        }, prediction ? {
+          id: prediction.id, date: prediction.target_date,
+          categoryId: prediction.bread_category_id, createdAt: prediction.created_at,
+          units: prediction.predicted_units_sold,
+        } : null) });
+      }
+      if (data.length < pageSize) return rows;
+    }
+  }
+
   async historyBefore(categoryId: string, date: string) {
     return new DailySalesRecordRepo().listBeforeDate(categoryId, date);
   }
@@ -274,24 +309,39 @@ export class ReportRepo {
     return data.timezone;
   }
 
+  private resultQuery(fromDate: string, toDate: string, breadCategoryId: string | null) {
+    const query = supabaseAdmin.from("report_result_summary").select(
+        "daily_result_id,result_date,bread_category_id,bread_category_name,display_order,predicted_units_sold,produced,units_sold,lost_sales,estimated_demand,leftover,donated,wasted,remaining_unallocated_leftover,sales_prediction_error,revenue,ingredient_cost,gross_profit,evaluation_units_sold,evaluation_data_origin,simulation_method,forecast_horizon")
+      .gte("result_date", fromDate).lte("result_date", toDate);
+    return breadCategoryId ? query.eq("bread_category_id", breadCategoryId) : query;
+  }
+
+  private async readResultPage(fromDate: string, toDate: string,
+    breadCategoryId: string | null, offset: number, limit: number, ascending: boolean) {
+    const { data, error } = await this.resultQuery(fromDate, toDate, breadCategoryId)
+      .order("result_date", { ascending })
+      .order("display_order", { ascending: true })
+      .order("daily_result_id", { ascending: true })
+      .range(offset, offset + limit - 1);
+    if (error || !data) throw new AppError(503, "REPORT_SCHEMA_NOT_READY",
+      "The report summary migration is unavailable.");
+    return data.map(rowOf);
+  }
+
+  listRecordPage(fromDate: string, toDate: string, breadCategoryId: string | null,
+    offset: number, limit: number): Promise<StoredReportRow[]> {
+    return this.readResultPage(fromDate, toDate, breadCategoryId, offset, limit, false);
+  }
+
   async list(fromDate: string, toDate: string, breadCategoryId: string | null):
     Promise<StoredReportRow[]> {
     const rows: StoredReportRow[] = [];
     const pageSize = 500;
     for (let offset = 0; ; offset += pageSize) {
-      let query = supabaseAdmin.from("report_result_summary").select(
-        "daily_result_id,result_date,bread_category_id,bread_category_name,display_order,predicted_units_sold,produced,units_sold,lost_sales,estimated_demand,leftover,donated,wasted,remaining_unallocated_leftover,sales_prediction_error,revenue,ingredient_cost,gross_profit,evaluation_units_sold,evaluation_data_origin,simulation_method,forecast_horizon")
-        .gte("result_date", fromDate).lte("result_date", toDate);
-      if (breadCategoryId) query = query.eq("bread_category_id", breadCategoryId);
-      const { data, error } = await query
-        .order("result_date", { ascending: true })
-        .order("display_order", { ascending: true })
-        .order("daily_result_id", { ascending: true })
-        .range(offset, offset + pageSize - 1);
-      if (error || !data) throw new AppError(503, "REPORT_SCHEMA_NOT_READY",
-        "The report summary migration is unavailable.");
-      rows.push(...data.map((row) => rowOf(row)));
-      if (data.length < pageSize) return rows;
+      const page = await this.readResultPage(fromDate, toDate, breadCategoryId,
+        offset, pageSize, true);
+      rows.push(...page);
+      if (page.length < pageSize) return rows;
     }
   }
 }

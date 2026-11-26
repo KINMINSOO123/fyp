@@ -64,7 +64,7 @@ class SessionController extends ChangeNotifier {
       return;
     }
 
-    await _loadProfile();
+    await _loadProfile(restoringSession: true);
   }
 
   Future<void> signIn({required String email, required String password}) async {
@@ -113,7 +113,7 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _loadProfile() async {
+  Future<void> _loadProfile({bool restoringSession = false}) async {
     _status = SessionStatus.loadingProfile;
     _errorMessage = null;
     notifyListeners();
@@ -133,7 +133,12 @@ class SessionController extends ChangeNotifier {
         }
 
         _profile = null;
-        _errorMessage = error.message;
+        _errorMessage = restoringSession &&
+                error.statusCode == 401 &&
+                error.code != 'PROFILE_REQUIRED' &&
+                error.code != 'ACCOUNT_INACTIVE'
+            ? null
+            : error.message;
         _status = SessionStatus.signedOut;
         notifyListeners();
         return;

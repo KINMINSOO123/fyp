@@ -136,6 +136,16 @@ class _UnusedPlanningGateway implements RecommendationGateway {
 }
 
 void main() {
+  test('completion requires saved results for the requested date', () async {
+    const date = '2026-11-25';
+    final before = SimulationResult.fromJson({'date': date, 'items': []});
+    final after = await _PosGateway().getResult(date);
+    expect(before.isCompleteFor(date), isFalse);
+    expect(after.isCompleteFor(date), isTrue);
+    expect(after.isCompleteFor('2026-11-24'), isFalse);
+    expect(after.items.single.leftover, 0);
+  });
+
   testWidgets('scenario adjustments preserve missing and separate variation', (
     tester,
   ) async {
@@ -158,6 +168,11 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('About this simulation'));
+    await tester.pumpAndSettle();
+    expect(find.text('This is a demo simulation. No real customer transactions are recorded.'), findsOneWidget);
+    await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     final details = find.text('Scenario details');
     await tester.scrollUntilVisible(

@@ -30,6 +30,82 @@ const second: StoredReportRow = {
 const filters = { period: "DAY" as const, fromDate: "2026-11-09",
   toDate: "2026-11-09", breadCategoryId: null };
 
+test("daily records page with the selected filters while CSV includes every page", async () => {
+  const category = "12345678-1234-4123-8123-123456789abc";
+  const query = { period: "CUSTOM", fromDate: "2026-11-01", toDate: "2026-11-30",
+    breadCategoryId: category };
+  const rows = Array.from({ length: 26 }, (_, index) => ({
+    ...second, breadCategoryId: category, dailyResultId: `result-${index}`,
+    date: `2026-11-${String(26 - index).padStart(2, "0")}`,
+  }));
+  const calls: unknown[][] = [];
+  const service = new ReportService({
+    async getBakeryTimezone() { return "Asia/Kuala_Lumpur"; },
+    async listRecordPage(from, to, id, offset, limit) {
+      calls.push([from, to, id, offset, limit]);
+      return rows.slice(offset, offset + limit);
+    },
+    async list(from, to, id) {
+      calls.push([from, to, id]);
+      return rows;
+    },
+    async categories() { return []; },
+    async completedDonations() { return new Map(); },
+    async disposalReasonsByResult() { return []; },
+    async todayAllocationEligibility() { return new Set(); },
+  }, () => new Date("2026-11-30T01:00:00Z"));
+  const page1 = await service.dailyRecords({ ...query, page: "1" });
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.rows.length, 25);
+  assert.equal(page1.rows[0]?.date, "2026-11-26");
+  const page2 = await service.dailyRecords({ ...query, page: "2" });
+  assert.equal(page2.hasMore, false);
+  assert.deepEqual(page2.rows.map(row => row.date), ["2026-11-01"]);
+  await assert.rejects(service.dailyRecords({ ...query, page: "0" }));
+
+  const csv = new ReportExportAdapter().render(await service.get(query), "CSV");
+  const data = csv.bytes.toString("utf8");
+  assert.ok(data.includes(`"2026-11-01","${category}","Roti"`));
+  assert.ok(data.includes(`"2026-11-26","${category}","Roti"`));
+  assert.equal(data.trimEnd().split("\r\n").length, 27);
+  assert.deepEqual(calls, [
+    ["2026-11-01", "2026-11-30", category, 0, 26],
+    ["2026-11-01", "2026-11-30", category, 25, 26],
+    ["2026-11-01", "2026-11-30", category],
+  ]);
+});
+
+test("accuracy endpoints apply bakery-local dates and category scope", async () => {
+  const categoryId = "12345678-1234-4123-8123-123456789abc";
+  const calls: Array<[string | null, string, string | null]> = [];
+  const service = new ReportService({
+    async getBakeryTimezone() { return "Asia/Kuala_Lumpur"; },
+    async accuracyRows(from, to, category) {
+      calls.push([from, to, category]);
+      return from === "2026-11-23"
+        ? [{ date: "2026-11-25", absoluteError: 2 }] : [];
+    },
+    async list() { throw new Error("Accuracy has its own matched read path."); },
+    async categories() { return []; },
+    async completedDonations() { return new Map(); },
+    async disposalReasonsByResult() { return []; },
+    async todayAllocationEligibility() { return new Set(); },
+  }, () => new Date("2026-11-24T16:01:00Z"));
+  assert.deepEqual(await service.predictionAccuracy({ period: "WEEK",
+    breadCategoryId: categoryId }, false), {
+    selected: { fromDate: "2026-11-23", toDate: "2026-11-25", sampleCount: 1, mae: 2 },
+    previous: { fromDate: "2026-11-16", toDate: "2026-11-18", sampleCount: 0, mae: null },
+  });
+  assert.deepEqual(await service.predictionAccuracy({ breadCategoryId: categoryId }, true),
+    { months: [] });
+  assert.deepEqual(calls, [
+    ["2026-11-23", "2026-11-25", categoryId],
+    ["2026-11-16", "2026-11-18", categoryId],
+    [null, "2026-11-25", categoryId],
+  ]);
+  await assert.rejects(service.predictionAccuracy({ period: "MONTH" }, true));
+});
+
 test("T-RPT-AUTO-01 [FR-RPT-01, FR-RPT-04, FR-RPT-05]: aggregates at result grain and keeps signed/error/null semantics", () => {
   const report = buildReport(filters, "Asia/Kuala_Lumpur",
     "2026-11-09T00:00:00.000Z", [first,

@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'core/config/app_config.dart';
 import 'features/auth/presentation/auth_gate.dart';
 import 'core/theme/bakery_theme.dart';
+import 'features/home/presentation/role_navigation_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -40,6 +41,8 @@ class SmartBakeryApp extends StatelessWidget {
       title: 'Smart Bakery',
       debugShowCheckedModeBanner: false,
       theme: BakeryTheme.light,
+      builder: (context, child) =>
+          PersistentRoleNavigation(child: child ?? const SizedBox.shrink()),
       home: home ?? const AuthGate(),
     );
   }

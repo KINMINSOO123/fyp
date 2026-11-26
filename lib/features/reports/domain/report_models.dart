@@ -120,6 +120,7 @@ class ReportRow {
     required this.produced,
     required this.unitsSold,
     required this.leftover,
+    this.lostSales,
     required this.donated,
     required this.wasted,
     required this.completedDonated,
@@ -136,6 +137,7 @@ class ReportRow {
   final String date, breadCategoryName, dataOrigin, simulationMethod;
   final String forecastHorizon;
   final num predictedUnitsSold, produced, unitsSold, leftover, donated, wasted;
+  final num? lostSales;
   final num completedDonated, trendToAllocate, unfinishedDonationUnits;
   final num salesPredictionError, revenue, ingredientCost, grossProfit;
   final String? evaluationDataOrigin;
@@ -171,6 +173,7 @@ class ReportRow {
       produced: _number(json, 'produced'),
       unitsSold: _number(json, 'unitsSold'),
       leftover: _number(json, 'leftover'),
+      lostSales: json['lostSales'] == null ? null : _number(json, 'lostSales'),
       donated: _number(json, 'donated'),
       wasted: _number(json, 'wasted'),
       completedDonated: _number(json, 'completedDonated'),
@@ -197,6 +200,31 @@ class ReportRow {
       throw const FormatException('Waste trend quantities do not reconcile.');
     }
     return row;
+  }
+}
+
+class DailyRecordsPage {
+  const DailyRecordsPage({required this.page, required this.hasMore, required this.rows});
+
+  final int page;
+  final bool hasMore;
+  final List<ReportRow> rows;
+
+  factory DailyRecordsPage.fromJson(Map<String, dynamic> json) {
+    final page = json['page'];
+    final hasMore = json['hasMore'];
+    final rows = json['rows'];
+    if (page is! int || page < 1 || hasMore is! bool || rows is! List ||
+        rows.any((row) => row is! Map<String, dynamic>)) {
+      throw const FormatException('Invalid daily records response.');
+    }
+    return DailyRecordsPage(
+      page: page,
+      hasMore: hasMore,
+      rows: [
+        for (final row in rows) ReportRow.fromJson(row as Map<String, dynamic>),
+      ],
+    );
   }
 }
 
@@ -375,9 +403,10 @@ class SuggestionResult {
 }
 
 class DisposalReasonTotal {
-  const DisposalReasonTotal(this.label, this.quantity);
+  const DisposalReasonTotal(this.label, this.quantity, {this.reasonCode});
   final String label;
   final int quantity;
+  final String? reasonCode;
   factory DisposalReasonTotal.fromJson(Map<String, dynamic> json) {
     if (json['label'] is! String || json['quantity'] is! num) {
       throw const FormatException('Invalid disposal breakdown.');
@@ -385,6 +414,7 @@ class DisposalReasonTotal {
     return DisposalReasonTotal(
       json['label'] as String,
       (json['quantity'] as num).toInt(),
+      reasonCode: json['reasonCode'] as String?,
     );
   }
 }

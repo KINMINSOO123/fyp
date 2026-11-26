@@ -335,7 +335,9 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
                       children: [
                         Text(
                           'Production date',
-                          style: Theme.of(context).textTheme.labelLarge,
+                          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurface,
+                          ),
                         ),
                         Text(
                           _date ?? (_loading ? 'Loading...' : 'Unavailable'),
@@ -691,6 +693,9 @@ class _PlanCard extends StatelessWidget {
                         ? 'Cold-start: low-confidence heuristic estimate'
                         : '${entry.lowConfidence ? 'Low Confidence' : 'Model agreement'}: '
                               '${entry.confidence!.toStringAsFixed(1)}%',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
                   ),
                 ),
                 Row(
@@ -699,10 +704,14 @@ class _PlanCard extends StatelessWidget {
                       child: Text(
                         '${confirmed || processed ? 'Maximum when confirmed' : 'Maximum with available ingredients'}: '
                         '${entry.maxProducible?.toString() ?? 'Unavailable'} units',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
                     const Tooltip(
-                      message: 'Confirmed quantities and earlier recommendations reserve shared stock for planning. Confirmation does not deduct stock.',
+                      message:
+                          'Confirmed quantities and earlier recommendations reserve shared stock for planning. Confirmation does not deduct stock.',
                       child: Icon(Icons.info_outline, size: 18),
                     ),
                   ],
@@ -823,8 +832,12 @@ class _DecisionEditorState extends State<_DecisionEditor> {
           ),
           Text(
             'Current recommendation: ${widget.entry.recommendedProduction} units',
+            style: Theme.of(context).textTheme.bodyLarge,
           ),
-          Text('Sequential maximum: ${widget.entry.maxProducible} units'),
+          Text(
+            'Sequential maximum: ${widget.entry.maxProducible} units',
+            style: Theme.of(context).textTheme.bodyLarge,
+          ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
             initialValue: _option,

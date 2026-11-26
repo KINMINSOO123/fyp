@@ -100,6 +100,17 @@ export class PredictionRepo {
       displayOrder: row.display_order }));
   }
 
+  async listCategoryCreations(ids: string[]) {
+    if (ids.length === 0) return [];
+    const { data, error } = await supabaseAdmin.from("system_logs")
+      .select("entity_id, created_at").eq("entity_type", "bread_categories")
+      .eq("outcome", "SUCCESS")
+      .in("event_type", ["CREATE_CATEGORY", "CREATE_REVIEWED_AI_BREAD"])
+      .in("entity_id", ids);
+    if (error || !data) throw new Error("Unable to verify category creation.");
+    return data;
+  }
+
   async listActiveModels(): Promise<PredictionModelReference[]> {
     const { data, error } = await supabaseAdmin.from("ml_model_versions")
       .select("id, bread_category_id, model_type, lifecycle_status, artifact_key, feature_version, target_definition")
@@ -109,6 +120,15 @@ export class PredictionRepo {
       breadCategoryId: row.bread_category_id, modelType: row.model_type,
       lifecycleStatus: row.lifecycle_status, artifactKey: row.artifact_key,
       featureVersion: row.feature_version, targetDefinition: row.target_definition }));
+  }
+
+  async listObservedSimulationWeather(dates: string[]) {
+    const { data, error } = await supabaseAdmin.from("daily_results")
+      .select("result_date, simulation_snapshot")
+      .eq("simulation_method", "INDEPENDENT_CURRENT_WEATHER_V3")
+      .in("result_date", dates);
+    if (error || !data) return [];
+    return data;
   }
 
   async getContextData(targetDate: string): Promise<PredictionContextData> {

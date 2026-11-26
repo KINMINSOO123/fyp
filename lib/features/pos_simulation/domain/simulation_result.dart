@@ -104,6 +104,9 @@ class SimulationResult {
   final String date;
   final List<SimulationItem> items;
 
+  // The API returns an empty items list until daily results are committed.
+  bool isCompleteFor(String date) => this.date == date && items.isNotEmpty;
+
   factory SimulationResult.fromJson(Map<String, dynamic> json) {
     final items = json['items'];
     if (json['date'] is! String ||
