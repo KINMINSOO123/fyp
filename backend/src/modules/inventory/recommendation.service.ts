@@ -4,7 +4,8 @@ import { RecommendationEngine } from "./recommendation-engine.js";
 import type { RecommendationRepo } from "./recommendation.repo.js";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-type DataRepo = Pick<RecommendationRepo, "load" | "loadByPredictionId" | "confirm">;
+export type BulkSelection = { predictionId: string; quantity: number };
+type DataRepo = Pick<RecommendationRepo, "load" | "loadByPredictionId" | "confirm" | "confirmBulk">;
 
 export class RecommendationService {
   constructor(private readonly providedRepo?: DataRepo,
@@ -12,6 +13,29 @@ export class RecommendationService {
 
   private async repo(): Promise<DataRepo> {
     return this.providedRepo ?? new (await import("./recommendation.repo.js")).RecommendationRepo();
+  }
+
+  async confirmBulk(actorUserId: string, body: unknown): Promise<void> {
+    const invalid = () => new AppError(400, "VALIDATION_ERROR",
+      "Provide a valid production date and unique, positive whole quantities.");
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid();
+    const { date, selections } = body as Record<string, unknown>;
+    if (Object.keys(body).length !== 2 || typeof date !== "string" ||
+        !isCalendarDate(date) || !Array.isArray(selections) ||
+        selections.length < 1 || selections.length > 100) throw invalid();
+    const seen = new Set<string>();
+    const validated = selections.map((row: BulkSelection) => {
+      if (!row || typeof row !== "object" || Array.isArray(row) ||
+          Object.keys(row).length !== 2 || typeof row.predictionId !== "string" ||
+          !uuidPattern.test(row.predictionId) || !Number.isInteger(row.quantity) ||
+          row.quantity < 1 || row.quantity > 2147483647) throw invalid();
+      const predictionId = row.predictionId.toLowerCase();
+      if (seen.has(predictionId)) throw invalid();
+      seen.add(predictionId);
+      return { predictionId, quantity: row.quantity };
+    });
+    const repo = await this.repo();
+    await repo.confirmBulk(actorUserId, date, validated);
   }
 
   async getPlan(date: string, query: unknown = {}) {

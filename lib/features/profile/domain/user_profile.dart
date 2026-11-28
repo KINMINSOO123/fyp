@@ -5,12 +5,16 @@ enum AccountStatus { active, inactive }
 class UserProfile {
   const UserProfile({
     required this.userId,
+    this.photoUrl,
+    this.hasPhoto = false,
     required this.fullName,
     required this.role,
     required this.accountStatus,
   });
 
   final String userId;
+  final String? photoUrl;
+  final bool hasPhoto;
   final String fullName;
   final UserRole role;
   final AccountStatus accountStatus;
@@ -42,6 +46,8 @@ class UserProfile {
 
     return UserProfile(
       userId: userId,
+      photoUrl: json['photoUrl'] as String?,
+      hasPhoto: json['hasPhoto'] == true,
       fullName: fullName,
       role: role,
       accountStatus: accountStatus,

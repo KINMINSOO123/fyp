@@ -3,6 +3,7 @@ import '../../profile/domain/user_profile.dart';
 class AdminUser {
   const AdminUser({
     required this.userId,
+    this.photoUrl,
     required this.email,
     required this.fullName,
     required this.role,
@@ -12,6 +13,7 @@ class AdminUser {
   });
 
   final String userId;
+  final String? photoUrl;
   final String? email;
   final String? fullName;
   final UserRole? role;
@@ -64,6 +66,7 @@ class AdminUser {
 
     return AdminUser(
       userId: userId,
+      photoUrl: json['photoUrl'] as String?,
       email: email as String?,
       fullName: fullName as String?,
       role: role,

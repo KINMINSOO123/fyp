@@ -61,6 +61,24 @@ test("new category creation forwards one validated retry key", async () => {
   (error) => error instanceof AppError && error.code === "VALIDATION_ERROR");
 });
 
+test("category photos distinguish a replacement, removal, and an untouched field", async () => {
+  const { instance, calls } = service();
+  const input = { name: "Wholemeal", description: null, displayOrder: 1,
+    shelfLifeHours: 24, sellingPrice: 5.5, isActive: false };
+  const photoJpeg = Buffer.from([
+    255, 216, 255, 192, 0, 11, 8, 2, 0, 2, 0, 1, 1, 17, 0, 255, 217,
+  ]).toString("base64");
+  await instance.saveCategory(actor, { ...input, requestId: actor, photoJpeg });
+  await instance.saveCategory(actor, { ...input, photoJpeg: null }, category);
+  await instance.saveCategory(actor, input, category);
+  assert.equal(calls[0]?.payload.photoJpeg, photoJpeg);
+  assert.equal(calls[1]?.payload.photoJpeg, null);
+  assert.equal(Object.hasOwn(calls[2]!.payload, "photoJpeg"), false);
+  await assert.rejects(instance.saveCategory(actor, { ...input, photoJpeg: "invalid" }, category),
+    (error) => error instanceof AppError && error.code === "INVALID_CATEGORY_PHOTO");
+  assert.equal(calls.length, 3);
+});
+
 test("T-INV-AUTO-10 [FR-INV-01, NFR-DAT-01]: recipe replacement rejects duplicates and nonpositive grams", async () => {
   const { instance, calls } = service();
   for (const items of [
@@ -100,6 +118,22 @@ test("T-INV-AUTO-11 [FR-INV-02, FR-INV-03]: batch receipt and removal validate d
     reason: "RESTOCK", note: "Wrong direction" }),
   (error) => error instanceof AppError && error.code === "VALIDATION_ERROR");
   assert.equal(calls.length, 2);
+});
+
+test("bulk receipts validate all rows before sending one atomic request", async () => {
+  const { instance, calls } = service();
+  const first = { ingredientId: ingredient, receivedDate: "2026-11-04",
+    expiryDate: "2026-12-04", quantityGrams: 500,
+    unitCostSnapshot: 8.25, source: "NSK", receiptKey: actor };
+  const second = { ...first, quantityGrams: 75.5, source: null, receiptKey: category };
+  await assert.rejects(instance.receiveBatches(actor, { rows: [first, first] }), /Batch 2:/);
+  await assert.rejects(instance.receiveBatches(actor, {
+    rows: [first, { ...second, quantityGrams: 0 }],
+  }), /Batch 2:/);
+  assert.equal(calls.length, 0);
+  await instance.receiveBatches(actor, { rows: [first, second] });
+  assert.deepEqual(calls, [{ actor, action: "RECEIVE_BATCHES",
+    payload: { rows: [first, second] } }]);
 });
 
 test("T-RST-04 [FR-INV-02, EXT-RST-04]: linked receipt delegates once to atomic receipt path", async () => {

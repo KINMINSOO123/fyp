@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
-import 'calendar_screen.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../leftovers/presentation/charity_partners_screen.dart';
 import '../data/administration_service.dart';
+import 'audit_screen.dart';
+import 'calendar_screen.dart';
+import 'kuala_lumpur_time.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({this.gateway, super.key});
@@ -15,15 +18,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final AdministrationGateway _gateway;
   final _name = TextEditingController();
   final _location = TextEditingController();
-  final _opens = TextEditingController();
-  final _closes = TextEditingController();
-  final _timezone = TextEditingController();
-  final _threshold = TextEditingController();
+  TimeOfDay? _opens, _closes;
+  String? _timezone;
   bool _loading = true;
   bool _saving = false;
   String? _error;
   String? _updatedAt;
-  Map<String, dynamic>? _serviceStatus;
 
   @override
   void initState() {
@@ -36,10 +36,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void dispose() {
     _name.dispose();
     _location.dispose();
-    _opens.dispose();
-    _closes.dispose();
-    _timezone.dispose();
-    _threshold.dispose();
     if (widget.gateway == null) (_gateway as AdministrationService).close();
     super.dispose();
   }
@@ -58,34 +54,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final data = await _gateway.settings();
       final bakery = data['bakery'];
-      final settings = data['systemSettings'];
-      if (bakery is! Map<String, dynamic> || settings is! List) {
+      if (bakery is! Map<String, dynamic>) {
         throw const FormatException('Invalid settings data.');
-      }
-      final byKey = <String, dynamic>{};
-      for (final item in settings) {
-        if (item is! Map<String, dynamic> || item['key'] is! String) {
-          throw const FormatException('Invalid system setting.');
-        }
-        byKey[item['key'] as String] = item['value'];
       }
       if (!mounted) return;
       setState(() {
         _name.text = bakery['name']?.toString() ?? '';
         _location.text = bakery['locationType']?.toString() ?? '';
-        _opens.text = bakery['opensAt']?.toString() ?? '';
-        _closes.text = bakery['closesAt']?.toString() ?? '';
-        _timezone.text = bakery['timezone']?.toString() ?? '';
-        _updatedAt = bakery['updatedAt']?.toString();
-        _threshold.text =
-            byKey['prediction.low_confidence_threshold']?.toString() ?? '';
+        _opens = _parseTime(bakery['opensAt']);
+        _closes = _parseTime(bakery['closesAt']);
+        _timezone = bakery['timezone'] as String?;
+        _updatedAt = formatKualaLumpurTimestamp(bakery['updatedAt']);
       });
-      try {
-        final status = await _gateway.serviceStatus();
-        if (mounted) setState(() => _serviceStatus = status);
-      } catch (_) {
-        if (mounted) setState(() => _serviceStatus = null);
-      }
     } catch (error) {
       if (mounted) setState(() => _error = _message(error));
     } finally {
@@ -118,37 +98,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _gateway.saveBakery({
       'name': _name.text.trim(),
       'locationType': _location.text.trim(),
-      'opensAt': _opens.text.trim(),
-      'closesAt': _closes.text.trim(),
-      'timezone': _timezone.text.trim(),
+      'opensAt': _wireTime(_opens!),
+      'closesAt': _wireTime(_closes!),
+      'timezone': _timezone,
     });
   });
 
-  Future<void> _saveThreshold() => _save(() async {
-    final value = double.tryParse(_threshold.text.trim());
-    if (value == null || value < 0 || value > 100) {
-      throw const FormatException(
-        'Enter a confidence threshold from 0 to 100.',
-      );
-    }
-    await _gateway.saveSetting('prediction.low_confidence_threshold', value);
-  });
+  TimeOfDay? _parseTime(Object? value) {
+    final match = value is String
+        ? RegExp(r'^([01]\d|2[0-3]):([0-5]\d)$').firstMatch(value)
+        : null;
+    if (match == null) return null;
+    return TimeOfDay(hour: int.parse(match[1]!), minute: int.parse(match[2]!));
+  }
 
-  Widget _field(
+  String _wireTime(TimeOfDay time) =>
+      '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+
+  Widget _timeRow(
     String label,
-    TextEditingController controller, {
-    TextInputType? keyboard,
-  }) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
-    child: TextField(
-      controller: controller,
-      keyboardType: keyboard,
-      enabled: !_saving && !_loading,
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-      ),
+    TimeOfDay? value,
+    ValueChanged<TimeOfDay> setValue,
+  ) => ListTile(
+    dense: true,
+    contentPadding: EdgeInsets.zero,
+    leading: const Icon(Icons.schedule),
+    title: Text(label),
+    subtitle: Text(
+      value == null
+          ? 'Choose a time'
+          : formatClockTime(value.hour, value.minute),
     ),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: _loading || _saving
+        ? null
+        : () async {
+            final selected = await showTimePicker(
+              context: context,
+              initialTime: value ?? const TimeOfDay(hour: 6, minute: 0),
+            );
+            if (mounted && selected != null) setState(() => setValue(selected));
+          },
+  );
+
+  Widget _field(String label, TextEditingController controller) => TextField(
+    controller: controller,
+    enabled: !_saving && !_loading,
+    decoration: InputDecoration(labelText: label),
   );
 
   @override
@@ -168,71 +164,90 @@ class _SettingsScreenState extends State<SettingsScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           if (_loading || _saving) const LinearProgressIndicator(),
-          if (_error != null)
+          if (_error case final error?)
             Text(
-              _error!,
+              error,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
-          const SizedBox(height: 12),
-          Text('Bakery', style: Theme.of(context).textTheme.titleLarge),
-          if (_updatedAt != null) Text('Last saved: $_updatedAt'),
-          const SizedBox(height: 12),
-          _field('Name', _name),
-          _field('Location type', _location),
-          _field('Opening time (HH:mm)', _opens),
-          _field('Closing time (HH:mm)', _closes),
-          _field('IANA timezone', _timezone),
-          FilledButton(
-            onPressed: _saving || _loading ? null : _saveBakery,
-            child: const Text('Save bakery settings'),
-          ),
-          const Divider(height: 36),
           Card(
-            child: ListTile(
-              leading: const Icon(Icons.event_available_outlined),
-              title: const Text('KL Public Holidays'),
-              subtitle: const Text(
-                'Check 2026 coverage and refresh published holidays for POS simulation.',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const CalendarScreen()),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_updatedAt case final saved?) ...[
+                    Text('Last saved $saved'),
+                    const SizedBox(height: 12),
+                  ],
+                  _field('Bakery name', _name),
+                  const SizedBox(height: 12),
+                  _field('Location type', _location),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Business hours',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  _timeRow('Opens at', _opens, (value) => _opens = value),
+                  _timeRow('Closes at', _closes, (value) => _closes = value),
+                  const Divider(),
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.public),
+                    title: const Text('Time zone'),
+                    subtitle: Text(
+                      _timezone == 'Asia/Kuala_Lumpur'
+                          ? 'Kuala Lumpur (MYT)'
+                          : _timezone ?? 'Unavailable',
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          const Divider(height: 36),
-          Text(
-            'Prediction confidence',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const Text(
-            'Model confidence below this percentage is labelled Low Confidence.',
-          ),
-          const SizedBox(height: 12),
-          _field(
-            'Threshold (%)',
-            _threshold,
-            keyboard: const TextInputType.numberWithOptions(decimal: true),
-          ),
+          const SizedBox(height: 8),
           FilledButton(
-            onPressed: _saving || _loading ? null : _saveThreshold,
-            child: const Text('Save confidence threshold'),
+            onPressed:
+                _loading ||
+                    _saving ||
+                    _opens == null ||
+                    _closes == null ||
+                    _timezone == null
+                ? null
+                : _saveBakery,
+            child: const Text('Save changes'),
           ),
-          const Divider(height: 36),
-          Text('Service status', style: Theme.of(context).textTheme.titleLarge),
-          const Text(
-            'Status is checked on request. FCM configuration does not prove delivery.',
+          const SizedBox(height: 16),
+          Card(
+            child: Column(
+              children: [
+                for (final (index, (title, icon, page)) in const [
+                  ('Audit History', Icons.history, AuditScreen()),
+                  (
+                    'Charity Partners',
+                    Icons.handshake_outlined,
+                    CharityPartnersScreen(),
+                  ),
+                  (
+                    'KL Public Holidays',
+                    Icons.event_available_outlined,
+                    CalendarScreen(),
+                  ),
+                ].indexed) ...[
+                  if (index > 0) const Divider(height: 1),
+                  ListTile(
+                    dense: true,
+                    leading: Icon(icon),
+                    title: Text(title),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(
+                      context,
+                    ).push(MaterialPageRoute<void>(builder: (_) => page)),
+                  ),
+                ],
+              ],
+            ),
           ),
-          if (_serviceStatus == null)
-            const Text('Service status is unavailable.'),
-          for (final entry
-              in _serviceStatus?.entries ?? <MapEntry<String, dynamic>>[])
-            if (entry.key != 'note')
-              ListTile(
-                dense: true,
-                title: Text(entry.key),
-                trailing: Text(entry.value.toString()),
-              ),
         ],
       ),
     ),

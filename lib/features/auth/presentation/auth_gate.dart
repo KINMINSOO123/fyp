@@ -1,11 +1,15 @@
 import 'dart:async';
 
+import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 
 import '../../home/presentation/home_screen.dart';
 import '../../home/presentation/role_navigation_controller.dart';
 import '../application/session_controller.dart';
+import '../data/auth_service.dart';
+import '../data/password_recovery.dart';
 import 'login_screen.dart';
+import 'password_recovery_screen.dart';
 
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
@@ -16,6 +20,10 @@ class AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<AuthGate> {
   late final SessionController _sessionController;
+  StreamSubscription<Uri>? _recoveryLinks;
+  MaterialPageRoute<void>? _recoveryRoute;
+  Uri? _lastRecoveryLink;
+  Uri? _lastGoogleLink;
 
   @override
   void initState() {
@@ -24,6 +32,60 @@ class _AuthGateState extends State<AuthGate> {
     _sessionController = SessionController();
     _sessionController.addListener(_syncNavigation);
     unawaited(_sessionController.initialize());
+    if (PasswordRecovery.supported) {
+      final links = AppLinks();
+      _recoveryLinks = links.uriLinkStream.listen(
+        _onAuthLink,
+        onError: (Object _) {},
+      );
+      unawaited(_readInitialLink(links));
+    }
+  }
+
+  Future<void> _readInitialLink(AppLinks links) async {
+    try {
+      final link = await links.getInitialLink();
+      if (link != null) _onAuthLink(link);
+    } on Exception {
+      // Sign-in remains available if the platform cannot read an initial link.
+    }
+  }
+
+  void _onAuthLink(Uri link) {
+    if (!mounted) return;
+    if (AuthService.isGoogleCallback(link)) {
+      if (_lastGoogleLink == link) return;
+      _lastGoogleLink = link;
+      unawaited(_sessionController.completeGoogleSignIn(link));
+      return;
+    }
+    _onRecoveryLink(link);
+  }
+
+  void _onRecoveryLink(Uri link) {
+    if (!mounted || !PasswordRecovery.matches(link)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || link == _lastRecoveryLink) return;
+      _lastRecoveryLink = link;
+      _openRecovery(link: link);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _openRecovery({String email = '', Uri? link}) {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final previous = _recoveryRoute;
+    final route = MaterialPageRoute<void>(
+      builder: (_) => PasswordRecoveryScreen(
+        initialEmail: email,
+        link: link,
+        onLinkRequested: () => _lastRecoveryLink = null,
+        onPasswordChanged: _sessionController.endSessionAfterPasswordReset,
+      ),
+    );
+    _recoveryRoute = route;
+    unawaited(navigator.push(route));
+    if (previous != null && previous.isActive) navigator.removeRoute(previous);
   }
 
   void _syncNavigation() {
@@ -36,6 +98,7 @@ class _AuthGateState extends State<AuthGate> {
 
   @override
   void dispose() {
+    _recoveryLinks?.cancel();
     _sessionController.removeListener(_syncNavigation);
     RoleNavigationController.instance.clear();
     _sessionController.dispose();
@@ -59,7 +122,18 @@ class _AuthGateState extends State<AuthGate> {
 
         if (status == SessionStatus.signedOut ||
             status == SessionStatus.signingIn) {
-          return LoginScreen(sessionController: _sessionController);
+          return LoginScreen(
+            sessionController: _sessionController,
+            onGoogleSignIn: PasswordRecovery.supported
+                ? () {
+                    _lastGoogleLink = null;
+                    return _sessionController.signInWithGoogle();
+                  }
+                : null,
+            onForgotPassword: PasswordRecovery.supported
+                ? (email) => _openRecovery(email: email)
+                : null,
+          );
         }
 
         if ((status == SessionStatus.authenticated ||

@@ -73,3 +73,22 @@ test("T-UAM-AUTO-07 [FR-UAM-03, NFR-DAT-01]: missing and blank names are rejecte
     );
   }
 });
+
+test("photo replacement and removal use only the authenticated profile ID", async () => {
+  const calls: unknown[][] = [];
+  const service = new ProfileService({
+    async updateFullName() { throw new Error("Photo changes must use the photo flow."); },
+    async updatePhoto(...args) { calls.push(args); return profile; },
+  });
+  const photo = Buffer.from([255, 216, 255, 192, 0, 11, 8, 2, 0, 2, 0, 1, 1, 17, 0, 255, 217])
+    .toString("base64");
+  await service.updateOwnProfile(profile.userId, { fullName: "New Name", photoJpeg: photo });
+  await service.updateOwnProfile(profile.userId, { fullName: "New Name", photoJpeg: null });
+  await assert.rejects(service.updateOwnProfile(profile.userId, {
+    fullName: "New Name", photoJpeg: photo, userId: "someone-else",
+  }), (error) => error instanceof AppError && error.code === "PROFILE_FIELD_NOT_EDITABLE");
+  await assert.rejects(service.updateOwnProfile(profile.userId, {
+    fullName: "New Name", photoJpeg: "invalid",
+  }), (error) => error instanceof AppError && error.code === "INVALID_PROFILE_PHOTO");
+  assert.deepEqual(calls, [[profile.userId, "New Name", photo], [profile.userId, "New Name", null]]);
+});

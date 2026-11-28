@@ -8,6 +8,9 @@ import type { FastApiMlClient } from "./fast-api-ml.client.js";
 import type { KlHolidayService } from "./kl-holiday.service.js";
 import type { SelectedSalesObservation } from "./history-selection.service.js";
 import { previewInsight } from "./seven-day-preview-insight.js";
+import { previewProduction } from "./preview-production.js";
+
+const RECENT_PRODUCTION_DAYS = 28;
 
 const plusDays = (date: string, days: number) => {
   const value = new Date(`${date}T00:00:00Z`);
@@ -15,15 +18,25 @@ const plusDays = (date: string, days: number) => {
   return value.toISOString().slice(0, 10);
 };
 
+type PreviewHorizon = 7 | 30;
+
+function recordedDates(today: string, posCompleted: boolean, horizon: PreviewHorizon) {
+  const endDate = plusDays(today, posCompleted ? 0 : -1);
+  const startDate = plusDays(endDate, 1 - horizon);
+  return { startDate, endDate,
+    dates: Array.from({ length: horizon }, (_, index) => plusDays(startDate, index)) };
+}
+
 // Keep recorded days separate and mark units-sold proxies when lost sales are unknown.
-export function previousWeekDemand(observations: SelectedSalesObservation[], today: string) {
-  const dates = Array.from({ length: 7 }, (_, i) => plusDays(today, i - 7));
+export function previousWeekDemand(observations: SelectedSalesObservation[], today: string,
+    posCompleted = false, horizon: PreviewHorizon = 7) {
+  const { startDate, endDate, dates } = recordedDates(today, posCompleted, horizon);
   const daily = observations.filter(row => dates.includes(row.salesDate) &&
     Number.isSafeInteger(row.unitsSold) && row.unitsSold >= 0 &&
     (row.lostSales == null || (Number.isSafeInteger(row.lostSales) && row.lostSales >= 0)))
     .map(row => ({ date: row.salesDate, units: row.unitsSold + (row.lostSales ?? 0),
       salesOnly: row.lostSales == null }));
-  return { startDate: dates[0], endDate: dates[6],
+  return { startDate, endDate,
     daily, totalUnits: daily.length ? daily.reduce((sum, row) => sum + row.units, 0) : null };
 }
 
@@ -34,7 +47,7 @@ export class SevenDayPreviewService {
     private readonly providedHolidays?: KlHolidayService,
     private readonly now: () => Date = () => new Date()) {}
 
-  async get() {
+  async get(horizon: PreviewHorizon = 7) {
     const repo = this.providedRepo ?? new (await import("./prediction.repo.js")).PredictionRepo();
     const history = this.providedHistory ?? new (await import("./prediction-history.service.js")).PredictionHistoryService();
     const ml = this.providedMl ?? (await import("./fast-api-ml.client.js")).FastApiMlClient.fromEnvironment();
@@ -43,17 +56,21 @@ export class SevenDayPreviewService {
     const timezone = await repo.getBakeryTimezone();
     const today = bakeryDate(new Date(updatedAt), timezone);
     const startDate = plusDays(today, 1);
-    const [categories, models] = await Promise.all([
+    const [categories, models, completedDates] = await Promise.all([
       repo.listActiveCategories(), repo.listActiveModels(),
+      repo.listCompletedPosDates(plusDays(today, -horizon), today),
     ]);
-    const creations = await repo.listCategoryCreations(categories.map(category => category.id))
-      .catch(() => []);
+    const posCompleted = completedDates.includes(today);
+    const { startDate: previousStartDate, endDate: previousEndDate, dates: previousDates } =
+      recordedDates(today, posCompleted, horizon);
+    const creations = horizon === 7
+      ? await repo.listCategoryCreations(categories.map(category => category.id)).catch(() => [])
+      : [];
     const newlyAdded = new Set(creations.filter(row => {
       const date = bakeryDate(new Date(row.created_at), timezone);
-      return date >= plusDays(today, -7) && date <= today;
+      return date >= previousStartDate && date <= today;
     }).map(row => row.entity_id));
-    const dates = Array.from({ length: 7 }, (_, index) => plusDays(startDate, index));
-    const previousDates = Array.from({ length: 7 }, (_, index) => plusDays(today, index - 7));
+    const dates = Array.from({ length: horizon }, (_, index) => plusDays(startDate, index));
     const years = [...new Set([...previousDates, ...dates].map(date => Number(date.slice(0, 4))))];
     const coverage = new Map(await Promise.all(years.map(async (year) =>
       [year, await holidays.list(year).catch(() => null)] as const)));
@@ -65,7 +82,7 @@ export class SevenDayPreviewService {
       }
     }
     const isWet = (value: unknown) => value === "RAIN" || value === "STORM";
-    const observations = await repo.listObservedSimulationWeather(previousDates);
+    const observations = horizon === 7 ? await repo.listObservedSimulationWeather(previousDates) : [];
     const observedDays = new Map<string, Set<boolean>>();
     for (const row of observations) {
       const weather = row.simulation_snapshot?.currentWeather;
@@ -81,8 +98,17 @@ export class SevenDayPreviewService {
     for (const [date, values] of observedDays) {
       if (values.size === 1) wetDays.set(date, [...values][0]!);
     }
-    const contexts = await Promise.all(dates.map(async (date, index) => {
-      const data = await repo.getContextData(date);
+    const endDate = dates[horizon - 1]!;
+    const [contextData, production] = await Promise.all([
+      repo.getPreviewContextData(dates),
+      repo.listPreviewProduction(
+        plusDays(today, 1 - RECENT_PRODUCTION_DAYS), today, startDate, endDate,
+      ).catch(() => null),
+    ]);
+    const estimateProduction = production
+      ? previewProduction(production.confirmed, production.recent) : null;
+    const contexts = dates.map((date, index) => {
+      const data = contextData[index]!;
       const rules = parsePredictionRules(data.rules);
       const year = coverage.get(Number(date.slice(0, 4)));
       const apiHoliday = year?.status === "READY" ? {
@@ -102,7 +128,7 @@ export class SevenDayPreviewService {
         weatherSource: resolved.weatherSource,
         calendarSource: resolved.calendarSource,
         threshold: data.confidenceThreshold };
-    }));
+    });
     if (contexts.some((item) => typeof item.threshold !== "number" ||
         !Number.isFinite(item.threshold) || item.threshold < 0 || item.threshold > 100)) {
       throw new AppError(409, "PREDICTION_CONFIG_INCOMPLETE",
@@ -130,10 +156,11 @@ export class SevenDayPreviewService {
         steps: contexts.map((item) => ({ targetDate: item.date,
           factors: item.factors })) });
       return { breadCategoryId: category.id, breadCategoryName: category.name,
-        previousWeek: previousWeekDemand(selected.observations, today),
+        previousWeek: previousWeekDemand(selected.observations, today, posCompleted, horizon),
         newlyAdded: newlyAdded.has(category.id),
         totalUnits: forecast.reduce((sum, item) => sum + item.predictedUnitsSold, 0),
         days: forecast.map((item, index) => ({ ...item,
+          ...estimateProduction?.(category.id, item.targetDate, item.predictedUnitsSold),
           usesProjectedHistory: index > 0,
           weatherSource: contexts[index]!.weatherSource,
           calendarSource: contexts[index]!.calendarSource })) };
@@ -157,13 +184,17 @@ export class SevenDayPreviewService {
         previousDates, wetDays, holidays: holidayDays,
         newCategoryUnits: all ? selected.reduce((sum, category) =>
           sum + (category.newlyAdded ? category.totalUnits : 0), 0) : 0,
-        comparable: !all || selected.length === categories.length,
+        comparable: horizon === 7 && (!all || selected.length === categories.length),
       });
     };
-    return { label: "7-day demand forecast preview", updatedAt,
+    return { label: `${horizon}-day demand forecast preview`, horizon, updatedAt,
       updatedAtBakery, timezone,
-      startDate, endDate: dates[6],
-      previousStartDate: plusDays(today, -7), previousEndDate: plusDays(today, -1),
+      startDate, endDate,
+      productionEstimatesUnavailable: production === null,
+      previousStartDate, previousEndDate,
+      recordedWindow: previousDates.map(date => ({
+        date, posCompleted: completedDates.includes(date),
+      })),
       insight: available.length ? insightFor(available, true) : null,
       weatherLimited: contexts.some(item => item.weatherSource === "CONFIGURED_FALLBACK"),
       categories: available.map(category => ({ ...category, insight: insightFor([category], false) })),

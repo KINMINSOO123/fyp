@@ -62,6 +62,8 @@ Future<void> showForm(
 class FakeAdministrationGateway implements AdministrationGateway {
   Map<String, dynamic> rules = savedRules();
   final savedKeys = <String>[];
+  Map<String, dynamic>? savedBakery;
+  int healthReads = 0;
 
   @override
   Future<Map<String, dynamic>> settings() async => {
@@ -71,6 +73,7 @@ class FakeAdministrationGateway implements AdministrationGateway {
       'opensAt': '06:00',
       'closesAt': '18:00',
       'timezone': 'Asia/Kuala_Lumpur',
+      'updatedAt': '2026-10-15T15:15:13Z',
     },
     'systemSettings': [
       {
@@ -81,14 +84,21 @@ class FakeAdministrationGateway implements AdministrationGateway {
     ],
   };
   @override
-  Future<Map<String, dynamic>> serviceStatus() async => {};
+  Future<Map<String, dynamic>> serviceStatus() async {
+    healthReads++;
+    return {};
+  }
+
   @override
   Future<List<Map<String, dynamic>>> activeCategories() async => [
     {'id': categoryId, 'name': 'Wholemeal Bread', 'isActive': true},
   ];
   @override
-  Future<Map<String, dynamic>> saveBakery(Map<String, dynamic> values) async =>
-      values;
+  Future<Map<String, dynamic>> saveBakery(Map<String, dynamic> values) async {
+    savedBakery = values;
+    return values;
+  }
+
   @override
   Future<Map<String, dynamic>> saveSetting(String key, Object value) async {
     savedKeys.add(key);
@@ -196,18 +206,11 @@ void main() {
     expect(saved.single['otherSeasonFactor'], 1);
   });
 
-  testWidgets('category bases and fallback options remain editable', (
+  testWidgets('fallback edits preserve existing category bases', (
     tester,
   ) async {
     final saved = <Map<String, dynamic>>[];
     await showForm(tester, (value) async => saved.add(value));
-    await tester.ensureVisible(find.text('Category cold-start bases'));
-    await tester.tap(find.text('Category cold-start bases'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Wholemeal Bread base units'),
-      '20',
-    );
     await tester.ensureVisible(find.text('Missing-context options'));
     await tester.tap(find.text('Missing-context options'));
     await tester.pumpAndSettle();
@@ -221,40 +224,43 @@ void main() {
     await tester.ensureVisible(find.text('Save prediction adjustments'));
     await tester.tap(find.text('Save prediction adjustments'));
     await tester.pumpAndSettle();
-    expect((saved.single['baseQuantities'] as Map)[categoryId], 20);
+    expect((saved.single['baseQuantities'] as Map)[categoryId], 12);
     expect(saved.single['weatherFallbackFactor'], 0.9);
     expect(saved.single['allowCalendarFallback'], true);
     expect(saved.single['calendarVerifiedThrough'], '2026-10-31');
   });
 
-  testWidgets(
-    'Settings loads rules and saves the demo preset through the gateway',
-    (tester) async {
-      tester.view.physicalSize = const Size(360, 640);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final gateway = FakeAdministrationGateway();
-      await tester.pumpWidget(
-        MaterialApp(home: SettingsScreen(gateway: gateway)),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Prediction rules (JSON)'), findsNothing);
+  testWidgets('Settings displays local time and saves bakery values only', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = FakeAdministrationGateway();
+    await tester.pumpWidget(
+      MaterialApp(home: SettingsScreen(gateway: gateway)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Last saved 15 Oct 2026 at 11:15 PM'), findsOneWidget);
+    expect(find.text('6:00 AM'), findsOneWidget);
+    expect(find.text('6:00 PM'), findsOneWidget);
+    expect(find.text('Kuala Lumpur (MYT)'), findsOneWidget);
+    await tester.tap(find.text('Opens at'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TimePickerDialog), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
-        find.text('Use demo defaults'),
-        400,
+        find.text('Save changes'),
+        180,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Use demo defaults'));
-      await tester.pumpAndSettle();
-      expect(gateway.savedKeys, isEmpty);
-      await tester.ensureVisible(find.text('Save prediction adjustments'));
-      await tester.tap(find.text('Save prediction adjustments'));
-      await tester.pumpAndSettle();
-      expect(gateway.savedKeys, ['prediction.context_rules']);
-      expect((gateway.rules['weatherFactors'] as Map)['RAIN'], 0.95);
-      expect((gateway.rules['baseQuantities'] as Map)[categoryId], 12);
-    },
-  );
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    expect(gateway.savedBakery?['timezone'], 'Asia/Kuala_Lumpur');
+    expect(gateway.savedBakery?['opensAt'], '06:00');
+    expect(gateway.savedKeys, isEmpty);
+    expect(gateway.healthReads, 0);
+  });
 }

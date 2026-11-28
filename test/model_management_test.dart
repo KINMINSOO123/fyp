@@ -128,19 +128,19 @@ void main() {
     final fake = FakeModelGateway([]);
     await tester.pumpWidget(MaterialApp(home: ModelListScreen(gateway: fake)));
     await tester.pumpAndSettle();
-    expect(find.text('Train models'), findsOneWidget);
-    await tester.tap(find.text('Train models'));
+    expect(find.text('Train a prediction model'), findsOneWidget);
+    await tester.tap(find.text('Train a prediction model'));
     await tester.pumpAndSettle();
-    expect(find.text('Train candidates'), findsOneWidget);
-    await tester.tap(find.text('Train candidates'));
+    expect(find.text('Start training'), findsOneWidget);
+    await tester.tap(find.text('Start training'));
     expect(fake.trainCalls, 0);
     await tester.tap(find.byType(DropdownMenu<String>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Wholemeal Bread').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Train candidates'));
+    await tester.tap(find.text('Start training'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('does not activate'), findsOneWidget);
+    expect(find.text('Start model training?'), findsOneWidget);
     await tester.tap(find.text('Train').last);
     await tester.pumpAndSettle();
     expect(fake.trainCalls, 1);
@@ -162,7 +162,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('Activate candidate'), 250);
       expect(find.text('Activate candidate'), findsOneWidget);
-      await tester.tap(find.text('Activate candidate'));
+      final activate = find.ancestor(
+        of: find.text('Activate candidate'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      );
+      expect(tester.widget<FilledButton>(activate).onPressed, isNull);
       expect(fake.activationCalls, 0);
     },
   );

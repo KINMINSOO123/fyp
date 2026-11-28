@@ -15,6 +15,8 @@ export type NotificationItem = {
   severity: "INFO" | "WARNING" | "CRITICAL";
   title: string; message: string;
   relatedEntityType: string | null; relatedEntityId: string | null;
+  eventKey?: string | null;
+  donation?: { date: string | null; breadName: string | null; charity: string | null; quantity: number };
   isRead: boolean; readAt: string | null; createdAt: string;
 };
 

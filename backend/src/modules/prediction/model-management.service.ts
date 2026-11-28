@@ -156,11 +156,17 @@ export class ModelManagementService {
     const today = bakeryDate(this.now(), await repo.getBakeryTimezone());
     const categories = await repo.listTrainingCategories();
     const historyReader = await this.history();
+    let storageReady = true;
+    try {
+      await repo.assertStorageReady();
+    } catch {
+      storageReady = false;
+    }
     return Promise.all(categories.map(async (category) => {
       const history = await historyReader.loadSelected(category.id, today);
       const observations = history.observations;
-      const holdoutCount = observations.length >= 30
-        ? Math.ceil(observations.length * 0.2) : 0;
+      const holdoutCount = history.distinctDayCount >= 30
+        ? Math.ceil(history.distinctDayCount * 0.2) : 0;
       const fit = holdoutCount > 0
         ? observations.slice(0, -holdoutCount) : [];
       const holdout = holdoutCount > 0
@@ -176,6 +182,10 @@ export class ModelManagementService {
       return {
         ...category,
         eligibleHistoryDays: history.distinctDayCount,
+        trainingEligible: storageReady && history.distinctDayCount >= 30 && fit.length > 0 && holdout.length > 0,
+        trainingBlocker: !storageReady ? "Model storage is unavailable."
+          : history.distinctDayCount >= 30 && (!fit.length || !holdout.length)
+            ? "Training requires separate fitting and evaluation data." : null,
         historyStart: observations[0]?.salesDate ?? null,
         historyEnd: observations.at(-1)?.salesDate ?? null,
         fitStart: fit[0]?.salesDate ?? null,

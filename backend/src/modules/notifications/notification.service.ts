@@ -73,7 +73,7 @@ export class NotificationService {
   async deliveries(userId: string, notificationId: string) {
     return (await this.repo()).deliveries(userId, id(notificationId));
   }
-  async registerToken(userId: string, raw: unknown) {
+  async registerToken(userId: string, raw: unknown, previousId?: string) {
     const input = object(raw, ["token", "deviceInfo"]);
     if (typeof input.token !== "string" || !input.token.trim() ||
         input.token.length > 4096 ||
@@ -84,7 +84,8 @@ export class NotificationService {
     }
     return (await this.repo()).registerToken(userId, input.token.trim(),
       typeof input.deviceInfo === "string" ?
-        input.deviceInfo.trim() || null : null);
+        input.deviceInfo.trim() || null : null,
+      previousId === undefined ? undefined : id(previousId));
   }
   async deactivateToken(userId: string, tokenId: string) {
     await (await this.repo()).deactivateToken(userId, id(tokenId));

@@ -6,11 +6,17 @@ import '../../pos_simulation/data/pos_simulation_service.dart';
 import '../data/notification_service.dart';
 import '../data/push_registration_manager.dart';
 import '../domain/notification_models.dart';
+import '../domain/notification_group.dart';
+import '../../pos_simulation/presentation/pos_simulation_screen.dart';
+import '../../leftovers/presentation/leftover_management_screen.dart';
+import '../../profile/domain/user_profile.dart';
+import '../../inventory/presentation/restock_admin_screen.dart';
+import '../../inventory/presentation/stock_expiry_screen.dart';
+import '../../inventory/data/inventory_admin_service.dart';
 
 abstract interface class NotificationInboxGateway {
   Future<NotificationPage> list({int page = 1, bool unreadOnly = false});
   Future<void> markRead(String notificationId);
-  Future<List<Map<String, dynamic>>> deliveries(String notificationId);
   void close();
 }
 
@@ -26,10 +32,6 @@ class _NotificationApi implements NotificationInboxGateway {
       _service.markRead(notificationId);
 
   @override
-  Future<List<Map<String, dynamic>>> deliveries(String notificationId) =>
-      _service.deliveries(notificationId);
-
-  @override
   void close() => _service.close();
 }
 
@@ -39,12 +41,22 @@ class NotificationsScreen extends StatefulWidget {
     this.gateway,
     this.bakeryTodayLoader,
     this.subscribeRealtime = true,
+    this.initialNotification,
+    this.initialNotificationId,
+    this.initialGroup,
+    this.manager = false,
+    this.stockExpiryGateway,
     super.key,
   });
   final String userId;
   final NotificationInboxGateway? gateway;
   final Future<String> Function()? bakeryTodayLoader;
   final bool subscribeRealtime;
+  final BakeryNotification? initialNotification;
+  final String? initialNotificationId;
+  final NotificationGroup? initialGroup;
+  final bool manager;
+  final StockExpiryGateway? stockExpiryGateway;
   @override
   State<NotificationsScreen> createState() => _NotificationsScreenState();
 }
@@ -53,15 +65,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   late final NotificationInboxGateway _service;
   PosSimulationService? _dateService;
   RealtimeChannel? _channel;
-  NotificationPage? _page;
-  int? _unreadCount;
+  List<NotificationGroup>? _groups;
   String? _bakeryToday;
   bool _loading = true;
   bool _unreadOnly = false;
-  int _pageNumber = 1;
   int _loadVersion = 0;
   final Set<String> _markingIds = {};
   String? _error;
+
+  UserRole get _role =>
+      widget.manager ? UserRole.bakeryManager : UserRole.systemAdministrator;
 
   @override
   void initState() {
@@ -70,7 +83,34 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (widget.bakeryTodayLoader == null) {
       _dateService = PosSimulationService();
     }
-    _load();
+    final initialLoad = _load();
+    final initial = widget.initialNotification;
+    final initialGroup = widget.initialGroup;
+    final initialId = widget.initialNotificationId ?? initial?.id;
+    if (initialId != null || initialGroup != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final NotificationGroup? group;
+        if (initialGroup != null) {
+          group = initialGroup;
+        } else {
+          await initialLoad;
+          if (!mounted) return;
+          group =
+              _groups
+                  ?.where((group) => group.contains(initialId!))
+                  .firstOrNull ??
+              (initial == null ? null : NotificationGroup([initial]));
+        }
+        if (group != null) {
+          await _openGroup(group);
+        } else if (_groups != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('This alert is no longer available.')),
+          );
+        }
+      });
+    }
     if (!widget.subscribeRealtime) return;
     // Realtime is a recipient-only refresh signal. All reads and mark-read
     // writes still go through the authenticated Node API.
@@ -86,10 +126,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             value: widget.userId,
           ),
           callback: (_) {
-            if (mounted) {
-              _pageNumber = 1;
-              _load();
-            }
+            if (mounted) _load();
           },
         )
         .onPostgresChanges(
@@ -128,25 +165,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   Future<void> _load() async {
     final version = ++_loadVersion;
-    final requestedPage = _pageNumber;
-    final unreadOnly = _unreadOnly;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final page = await _service.list(
-        page: requestedPage,
-        unreadOnly: unreadOnly,
+      final entries = await loadNotificationEntries(
+        (page) => _service.list(page: page),
       );
-      int? unreadCount = unreadOnly ? page.total : null;
-      if (!unreadOnly) {
-        try {
-          unreadCount = (await _service.list(page: 1, unreadOnly: true)).total;
-        } catch (_) {
-          // A failed count must not be replaced with the loaded page length.
-        }
-      }
+      final groups = groupNotifications(entries);
       String? bakeryToday;
       try {
         bakeryToday =
@@ -157,8 +184,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       }
       if (mounted && version == _loadVersion) {
         setState(() {
-          _page = page;
-          _unreadCount = unreadCount;
+          _groups = groups;
           _bakeryToday = bakeryToday;
         });
       }
@@ -168,7 +194,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           _error = _message(error);
           if (error is ApiException &&
               (error.statusCode == 401 || error.statusCode == 403)) {
-            _page = null;
+            _groups = null;
           }
         });
       }
@@ -179,60 +205,135 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
-  Future<void> _markRead(BakeryNotification item) async {
-    if (item.isRead || !_markingIds.add(item.id)) return;
-    setState(() {});
+  Future<void> _readGroup(NotificationGroup group) async {
+    final pending = group.unread
+        .where((item) => _markingIds.add(item.id))
+        .toList();
+    if (pending.isEmpty) return;
     try {
-      await _service.markRead(item.id);
-      await _load();
+      await Future.wait(pending.map((item) => _service.markRead(item.id)));
+      if (mounted) await _load();
     } catch (error) {
       if (mounted) setState(() => _error = _message(error));
     } finally {
-      _markingIds.remove(item.id);
-      if (mounted) setState(() {});
+      _markingIds.removeAll(pending.map((item) => item.id));
     }
   }
 
-  Future<void> _showDeliveries(BakeryNotification item) async {
-    try {
-      final rows = await _service.deliveries(item.id);
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Delivery details'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: rows.isEmpty
-                  ? [const Text('No push attempts recorded.')]
-                  : rows
-                        .map(
-                          (row) => Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: Text(
-                              'Attempt ${row['attemptNumber']}: ${row['status']}'
-                              '${row['failureReason'] == null ? '' : '\n${row['failureReason']}'}'
-                              '${row['skipReason'] == null ? '' : '\n${row['skipReason']}'}',
-                            ),
-                          ),
-                        )
-                        .toList(),
-            ),
+  Future<void> _openGroup(NotificationGroup group) async {
+    _readGroup(group);
+    final showSales = group.salesDate != null;
+    final open = await showModalBottomSheet<bool>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SizedBox(
+          height: MediaQuery.sizeOf(sheetContext).height * 0.75,
+          child: Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+                  children: [
+                    Text(
+                      group.title,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    if (showSales)
+                      Text(
+                        'Sales date · ${notificationDateLabel(group.salesDate!)}',
+                      ),
+                    if (group.inventorySubtitle case final label?) Text(label),
+                    for (final item in group.entries)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(group.detail(item)),
+                        subtitle: Text(
+                          [
+                            if (group.isInventoryAlert)
+                              group.inventoryDetail(item),
+                            _timestamp(item.createdAt),
+                          ].where((line) => line.isNotEmpty).join('\n'),
+                        ),
+                        trailing: item.donation?['date'] is String
+                            ? TextButton(
+                                onPressed: () {
+                                  Navigator.pop(sheetContext, false);
+                                  _openDonationHistory(
+                                    item.donation!['date'] as String,
+                                  );
+                                },
+                                child: const Text('View donation'),
+                              )
+                            : null,
+                      ),
+                    if (group.latest.isRestockRequest)
+                      _restockLink(sheetContext),
+                    if (group.isInventoryAlert)
+                      FilledButton(
+                        onPressed: () => Navigator.pop(sheetContext, true),
+                        child: const Text('View stock & expiry'),
+                      ),
+                    if (showSales)
+                      FilledButton(
+                        onPressed: () => Navigator.pop(sheetContext, true),
+                        child: const Text('View sales results'),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(sheetContext),
+                    child: const Text('Close'),
+                  ),
+                ),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Close'),
-            ),
-          ],
+        ),
+      ),
+    );
+    if (open != true || !mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => group.isInventoryAlert
+            ? StockExpiryScreen(
+                role: _role,
+                gateway: widget.stockExpiryGateway,
+                expiringSoon: group.latest.notificationType == 'EXPIRING_BATCH',
+              )
+            : PosSimulationScreen(role: _role, initialDate: group.salesDate),
+      ),
+    );
+  }
+
+  Widget _restockLink(BuildContext sheetContext) => TextButton(
+    onPressed: () {
+      Navigator.pop(sheetContext);
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => RestockAdminScreen(role: _role),
         ),
       );
-    } catch (error) {
-      if (mounted) setState(() => _error = _message(error));
-    }
-  }
+    },
+    child: const Text('View restock requests'),
+  );
+
+  Future<void> _openDonationHistory(String date) => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => LeftoverManagementScreen(
+        role: _role,
+        initialDate: date,
+        initialHistory: true,
+      ),
+    ),
+  );
 
   static const _months = [
     'Jan',
@@ -294,210 +395,67 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     _ => Icons.notifications_none,
   };
 
-  bool _simulated(BakeryNotification item) =>
-      item.title.toLowerCase().contains('simulat') ||
-      item.message.toLowerCase().contains('simulat');
-
-  Future<void> _showDetails(BakeryNotification item) =>
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (sheetContext) => SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.82,
-            ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    item.title,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(_timestamp(item.createdAt)),
-                  if (_simulated(item)) ...[
-                    const SizedBox(height: 8),
-                    const Chip(label: Text('Simulated event')),
-                  ],
-                  const SizedBox(height: 16),
-                  Text(item.message),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: EdgeInsets.zero,
-                      shape: const Border(),
-                      collapsedShape: const Border(),
-                      title: const Text('Technical details'),
-                      children: [
-                        SizedBox(
-                          width: double.infinity,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              _detailLine('Event type', item.notificationType),
-                              _detailLine('Severity', item.severity),
-                              _detailLine('Notification ID', item.id),
-                              _detailLine('Recorded at', item.createdAt),
-                              TextButton.icon(
-                                onPressed: () => _showDeliveries(item),
-                                style: TextButton.styleFrom(
-                                  padding: EdgeInsets.zero,
-                                  alignment: Alignment.centerLeft,
-                                ),
-                                icon: const Icon(Icons.local_shipping_outlined),
-                                label: const Text('Delivery details'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-
-  Widget _detailLine(String label, String value) => SizedBox(
-    width: double.infinity,
-    child: Padding(
-      padding: const EdgeInsets.only(bottom: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: Theme.of(context).textTheme.labelMedium),
-          const SizedBox(height: 4),
-          SelectableText(value),
-        ],
-      ),
-    ),
-  );
-
-  Widget _notificationCard(BakeryNotification item) => Card(
-    color: Colors.white,
-    margin: const EdgeInsets.only(bottom: 8),
-    child: InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: () => _showDetails(item),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 4, right: 10),
-              child: Icon(_icon(item.notificationType), size: 23),
-            ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (!item.isRead) ...[
-                        Semantics(
-                          label: 'Unread',
-                          child: Container(
-                            width: 7,
-                            height: 7,
-                            margin: const EdgeInsets.only(top: 7, right: 7),
-                            decoration: BoxDecoration(
-                              color: Theme.of(context).colorScheme.primary,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-                      ],
-                      Expanded(
-                        child: Text(
-                          item.title,
-                          style: item.isRead
-                              ? null
-                              : const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    item.message,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    _timestamp(item.createdAt),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  if (_simulated(item) &&
-                      !item.title.toLowerCase().contains('simulat'))
-                    Text(
-                      'Simulated event',
-                      style: Theme.of(context).textTheme.labelSmall,
-                    ),
-                ],
-              ),
-            ),
-            if (!item.isRead)
-              _markingIds.contains(item.id)
-                  ? const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    )
-                  : PopupMenuButton<String>(
-                      tooltip: 'Notification actions',
-                      onSelected: (_) => _markRead(item),
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(
-                          value: 'read',
-                          child: Text('Mark as read'),
-                        ),
-                      ],
-                    ),
-          ],
-        ),
-      ),
-    ),
-  );
-
   @override
   Widget build(BuildContext context) {
-    final page = _page;
-    final items = [...?page?.items]
-      ..sort((a, b) {
-        final aTime = DateTime.tryParse(a.createdAt)?.toUtc();
-        final bTime = DateTime.tryParse(b.createdAt)?.toUtc();
-        final order = (bTime ?? DateTime(0)).compareTo(aTime ?? DateTime(0));
-        return order != 0 ? order : b.id.compareTo(a.id);
-      });
+    final all = _groups;
+    final unreadCount = all?.where((group) => group.unread.isNotEmpty).length;
+    final groups = (all ?? const <NotificationGroup>[]).where(
+      (group) => !_unreadOnly || group.unread.isNotEmpty,
+    );
     final rows = <Widget>[];
-    String? previousGroup;
-    for (final item in items) {
-      final group = _group(item);
-      if (group != previousGroup) {
+    String? previousHeading;
+    for (final group in groups) {
+      final item = group.latest;
+      final heading = _group(item);
+      if (heading != previousHeading) {
         rows.add(
           Padding(
             padding: const EdgeInsets.fromLTRB(2, 14, 2, 7),
-            child: Text(group, style: Theme.of(context).textTheme.titleSmall),
+            child: Text(heading, style: Theme.of(context).textTheme.titleSmall),
           ),
         );
-        previousGroup = group;
+        previousHeading = heading;
       }
-      rows.add(_notificationCard(item));
+      final unread = group.unread.isNotEmpty;
+      rows.add(
+        Card(
+          child: ListTile(
+            leading: Icon(_icon(item.notificationType)),
+            title: Row(
+              children: [
+                if (unread) ...[
+                  Icon(
+                    Icons.circle,
+                    size: 7,
+                    color: Theme.of(context).colorScheme.primary,
+                    semanticLabel: 'Unread',
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: Text(
+                    group.title,
+                    style: TextStyle(
+                      fontWeight: unread ? FontWeight.bold : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            subtitle: Text(_timestamp(item.createdAt)),
+            trailing: unread
+                ? PopupMenuButton<String>(
+                    tooltip: 'Unread notification actions',
+                    onSelected: (_) => _readGroup(group),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'read', child: Text('Mark as read')),
+                    ],
+                  )
+                : null,
+            onTap: () => _openGroup(group),
+          ),
+        ),
+      );
     }
     return Scaffold(
       appBar: AppBar(
@@ -533,35 +491,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   ChoiceChip(
                     label: const Text('All'),
                     selected: !_unreadOnly,
-                    onSelected: (_) {
-                      if (_unreadOnly) {
-                        setState(() {
-                          _unreadOnly = false;
-                          _pageNumber = 1;
-                          _page = null;
-                        });
-                        _load();
-                      }
-                    },
+                    onSelected: (_) => setState(() => _unreadOnly = false),
                   ),
                   ChoiceChip(
                     label: const Text('Unread'),
                     selected: _unreadOnly,
-                    onSelected: (_) {
-                      if (!_unreadOnly) {
-                        setState(() {
-                          _unreadOnly = true;
-                          _pageNumber = 1;
-                          _page = null;
-                        });
-                        _load();
-                      }
-                    },
+                    onSelected: (_) => setState(() => _unreadOnly = true),
                   ),
                   Text(
-                    _unreadCount == null
+                    unreadCount == null
                         ? 'Unread count unavailable'
-                        : '$_unreadCount unread',
+                        : '$unreadCount unread',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -584,7 +524,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     ],
                   ),
                 ),
-              if (page != null && page.items.isEmpty && !_loading)
+              if (all != null && groups.isEmpty && !_loading && _error == null)
                 Padding(
                   padding: const EdgeInsets.all(24),
                   child: Text(
@@ -594,7 +534,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     textAlign: TextAlign.center,
                   ),
                 ),
-              if (_bakeryToday == null && page != null && items.isNotEmpty)
+              if (_bakeryToday == null && groups.isNotEmpty)
                 const Padding(
                   padding: EdgeInsets.only(top: 8),
                   child: Text(
@@ -602,41 +542,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   ),
                 ),
               ...rows,
-              if (page != null && page.total > 50)
-                Row(
-                  children: [
-                    TextButton(
-                      onPressed: _pageNumber > 1
-                          ? () {
-                              setState(() {
-                                _pageNumber--;
-                                _page = null;
-                              });
-                              _load();
-                            }
-                          : null,
-                      child: const Text('Previous'),
-                    ),
-                    Expanded(
-                      child: Text(
-                        'Page $_pageNumber',
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _pageNumber * 50 < page.total
-                          ? () {
-                              setState(() {
-                                _pageNumber++;
-                                _page = null;
-                              });
-                              _load();
-                            }
-                          : null,
-                      child: const Text('Next'),
-                    ),
-                  ],
-                ),
             ],
           ),
         ),

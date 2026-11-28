@@ -33,7 +33,8 @@ export class AdministrationService {
     private readonly mlUrl: string = process.env.ML_SERVICE_URL ??
       "http://127.0.0.1:8000",
     private readonly fcmConfigured: boolean =
-      Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS)) {}
+      Boolean(process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT ||
+        process.env.GOOGLE_APPLICATION_CREDENTIALS)) {}
   private async repo(): Promise<Repo> {
     return this.providedRepo ?? new (
       await import("./administration.repo.js")
@@ -112,13 +113,23 @@ export class AdministrationService {
 
   async audit(raw: unknown) {
     const input = object(raw, ["from", "to", "eventType",
-      "actorUserId", "outcome", "page"], false);
+      "actorUserId", "outcome", "page", "activityType", "fromUtc", "toExclusiveUtc"], false);
     const from = input.from === undefined ? null : input.from;
     const to = input.to === undefined ? null : input.to;
     const eventType = input.eventType === undefined ? null : input.eventType;
     const actorUserId = input.actorUserId === undefined ? null : input.actorUserId;
     const outcome = input.outcome === undefined ? null : input.outcome;
     const page = input.page === undefined ? 1 : Number(input.page);
+    const { fromUtc, toExclusiveUtc, activityType } = input;
+    const validInstant = (value: unknown): value is string =>
+      typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) &&
+      Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+    if ((fromUtc !== undefined && (!validInstant(fromUtc) || from !== null)) ||
+        (toExclusiveUtc !== undefined && (!validInstant(toExclusiveUtc) || to !== null)) ||
+        (typeof fromUtc === "string" && typeof toExclusiveUtc === "string" && fromUtc >= toExclusiveUtc) ||
+        (activityType !== undefined && !["charities", "models", "holidays"].includes(activityType as string))) {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid audit filters.");
+    }
     if (from !== null && (typeof from !== "string" || !isCalendarDate(from)) ||
         to !== null && (typeof to !== "string" || !isCalendarDate(to)) ||
         typeof from === "string" && typeof to === "string" && from > to ||
@@ -133,8 +144,9 @@ export class AdministrationService {
       throw new AppError(400, "VALIDATION_ERROR", "Invalid audit filters.");
     }
     const filters: AuditFilters = {
-      from: from === null ? null : `${from}T00:00:00Z`,
-      toExclusive: to === null ? null : `${nextDate(to as string)}T00:00:00Z`,
+      from: fromUtc as string | undefined ?? (from === null ? null : `${from}T00:00:00Z`),
+      toExclusive: toExclusiveUtc as string | undefined ?? (to === null ? null : `${nextDate(to as string)}T00:00:00Z`),
+      activityType: activityType as AuditFilters["activityType"],
       eventType: eventType as string | null,
       actorUserId: actorUserId as string | null,
       outcome: outcome as "SUCCESS" | "FAILURE" | null,

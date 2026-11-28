@@ -5,6 +5,7 @@ import '../../../core/theme/bakery_widgets.dart';
 import '../data/report_service.dart';
 import '../domain/report_models.dart';
 import 'daily_records_screen.dart';
+import 'disposal_evidence_sheet.dart';
 import 'report_quantity_chart.dart';
 import 'waste_trend_chart.dart';
 import 'waste_comparison.dart';
@@ -22,10 +23,12 @@ enum _ReportType {
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({
     this.gateway,
+    this.openBakeryOperations,
     this.showPredictionAccuracy = true,
     super.key,
   });
   final ReportGateway? gateway;
+  final VoidCallback? openBakeryOperations;
   final bool showPredictionAccuracy;
 
   @override
@@ -266,7 +269,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final singleDay =
         report != null && report.filters.fromDate == report.filters.toDate;
     return Scaffold(
-      appBar: AppBar(title: const Text('Reports'), actions: [_reportInfo()]),
+      appBar: AppBar(
+        title: const Text('Reports'),
+        actions: [
+          if (widget.openBakeryOperations != null)
+            TextButton(
+              onPressed: widget.openBakeryOperations,
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).appBarTheme.foregroundColor,
+              ),
+              child: const Text('Bakery operations'),
+            ),
+          _reportInfo(),
+        ],
+      ),
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: _load,
@@ -675,52 +691,33 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   List<Widget> _disposalTip(BakeryReport report, DisposalReasonTotal item) {
     final reason = item.reasonCode ?? item.label.toUpperCase();
-    final (tip, detailLabel) = switch (reason) {
-      'DAMAGED' => (
-        'Review handling, storage and packaging for damaged bread.',
-        'Damaged',
-      ),
-      'EXPIRED' => (
+    final tip = switch (reason) {
+      'DAMAGED' => 'Review handling, storage and packaging for damaged bread.',
+      'EXPIRED' =>
         'Review shelf life, storage and donation timing for expired bread.',
-        'Expired bread',
-      ),
-      _ => (null, null),
+      _ => null,
     };
     if (tip == null) return const [];
-    final evidence = [
-      for (final action in report.suggestedActions.actions)
-        if (action.kind == 'DISPOSAL')
-          for (final (label, value) in action.details)
-            if (label == detailLabel && value != '0 units')
-              (action.breadCategoryName ?? action.title, value),
-    ];
     return [
       const SizedBox(height: 6),
       Text(tip, style: Theme.of(context).textTheme.bodySmall),
-      if (evidence.isNotEmpty)
-        TextButton(
-          onPressed: () => showDialog<void>(
-            context: context,
-            builder: (dialogContext) => AlertDialog(
-              title: Text('${item.label} disposal evidence'),
-              scrollable: true,
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final (category, units) in evidence)
-                    _Detail(category, units),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('Close'),
-                ),
-              ],
-            ),
+      TextButton(
+        onPressed: () => showModalBottomSheet<void>(
+          context: context,
+          useRootNavigator: true,
+          isScrollControlled: true,
+          useSafeArea: true,
+          showDragHandle: true,
+          builder: (_) => DisposalEvidenceSheet(
+            gateway: _gateway,
+            filters: report.filters,
+            categoryName: _selectedCategory,
+            reason: reason,
+            label: item.label,
           ),
-          child: const Text('View evidence'),
         ),
+        child: const Text('View evidence'),
+      ),
     ];
   }
 

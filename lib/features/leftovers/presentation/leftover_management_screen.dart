@@ -11,12 +11,19 @@ import '../domain/leftover_models.dart';
 enum _LeftoverFilter { all, toAllocate, donated, discarded }
 
 class LeftoverManagementScreen extends StatefulWidget {
-  const LeftoverManagementScreen({required this.role, this.gateway,
-    this.initialDate, this.initialCategoryName, super.key});
+  const LeftoverManagementScreen({
+    required this.role,
+    this.gateway,
+    this.initialDate,
+    this.initialCategoryName,
+    this.initialHistory = false,
+    super.key,
+  });
   final UserRole role;
   final LeftoverGateway? gateway;
   final String? initialDate;
   final String? initialCategoryName;
+  final bool initialHistory;
 
   @override
   State<LeftoverManagementScreen> createState() =>
@@ -27,14 +34,12 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen>
     with WidgetsBindingObserver {
   late final LeftoverGateway _gateway;
   LeftoverDay? _day;
-  List<DonationRow> _donations = [];
-  List<WasteRow> _waste = [];
+  bool _history = false;
   String? _error;
   bool _loading = true;
   bool _busy = false;
   final _search = TextEditingController();
-  _LeftoverFilter _filter = _LeftoverFilter.all;
-  bool _filterChosen = false;
+  _LeftoverFilter _filter = _LeftoverFilter.toAllocate;
   int _loadVersion = 0;
   Timer? _rolloverTimer;
   bool get _manager => widget.role == UserRole.bakeryManager;
@@ -45,6 +50,7 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen>
     WidgetsBinding.instance.addObserver(this);
     _gateway = widget.gateway ?? LeftoverService();
     _search.text = widget.initialCategoryName ?? '';
+    _history = widget.initialHistory && _manager;
     _load(widget.initialDate);
   }
 
@@ -78,29 +84,20 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen>
     });
     try {
       final day = await _gateway.list(date: date ?? _day?.date);
-      final donations = _manager
-          ? await _gateway.donations(day.date)
-          : <DonationRow>[];
-      final waste = _manager ? await _gateway.waste(day.date) : <WasteRow>[];
       if (!mounted || version != _loadVersion) return;
       final boundary = day.nextBoundaryAt;
       if (boundary != null) {
-        final wait = boundary.difference(DateTime.now().toUtc()) +
+        final wait =
+            boundary.difference(DateTime.now().toUtc()) +
             const Duration(seconds: 2);
-        _rolloverTimer = Timer(wait.isNegative ? Duration.zero : wait,
-            () => _load(_day?.date));
+        _rolloverTimer = Timer(
+          wait.isNegative ? Duration.zero : wait,
+          () => _load(_day?.date),
+        );
       }
       setState(() {
-        if (!_filterChosen || day.date != _day?.date) {
-          _filter = day.allocationOpen && day.items.any(
-            (item) => item.remainingUnallocated > 0)
-              ? _LeftoverFilter.toAllocate
-              : _LeftoverFilter.all;
-          _filterChosen = false;
-        }
+        if (day.date != _day?.date) _filter = _LeftoverFilter.toAllocate;
         _day = day;
-        _donations = donations;
-        _waste = waste;
       });
     } catch (error) {
       if (mounted && version == _loadVersion) {
@@ -130,7 +127,9 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen>
   }
 
   Future<void> _allocate(LeftoverRow row, {required bool donation}) async {
-    if (!_manager || _busy || _day?.allocationOpen != true ||
+    if (!_manager ||
+        _busy ||
+        _day?.allocationOpen != true ||
         row.remainingUnallocated == 0) {
       return;
     }
@@ -241,9 +240,9 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen>
     final day = _day;
     final rows = [...?day?.items]
       ..sort((a, b) {
-        final priority =
-            (b.remainingUnallocated > 0 ? 1 : 0) -
-            (a.remainingUnallocated > 0 ? 1 : 0);
+        final priority = b.remainingUnallocated.compareTo(
+          a.remainingUnallocated,
+        );
         return priority != 0
             ? priority
             : a.breadCategoryName.compareTo(b.breadCategoryName);
@@ -281,104 +280,118 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen>
               24 + MediaQuery.viewPaddingOf(context).bottom,
             ),
             children: [
-              Row(
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Date: ${day?.date ?? 'Loading...'}',
-                      style: Theme.of(context).textTheme.titleMedium,
+                  TextButton.icon(
+                    onPressed: _chooseDate,
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    label: Text(
+                      day == null ? 'Loading...' : _dayLabel(day.date),
                     ),
                   ),
-                  TextButton(
-                    onPressed: _chooseDate,
-                    child: const Text('Change'),
-                  ),
+                  const Text('Simulated sales'),
                 ],
               ),
-              const BakeryStatusChip(
-                'Simulated sales',
-                icon: Icons.science_outlined,
-              ),
-              const SizedBox(height: 12),
+              if (_manager)
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('Allocation')),
+                    ButtonSegment(value: true, label: Text('History')),
+                  ],
+                  selected: {_history},
+                  onSelectionChanged: (value) =>
+                      setState(() => _history = value.single),
+                ),
+              const SizedBox(height: 8),
               if (day != null) ...[
-                if (!day.allocationOpen &&
-                    day.items.any((item) => item.remainingUnallocated > 0)) ...[
-                  const BakeryNotice(
-                    'Historical unallocated balance. Bread is no longer available; no disposal is assumed without a recorded disposal.',
-                    kind: BakeryNoticeKind.warning,
+                if (!_history) ...[
+                  if (!day.allocationOpen &&
+                      day.items.any(
+                        (item) => item.remainingUnallocated > 0,
+                      )) ...[
+                    const BakeryNotice(
+                      'Historical unallocated balance. Bread is no longer available; no disposal is assumed without a recorded disposal.',
+                      kind: BakeryNoticeKind.warning,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _metric(
+                          day.allocationOpen
+                              ? 'To allocate'
+                              : 'Unallocated (historical)',
+                          unallocated,
+                        ),
+                      ),
+                      Expanded(child: _metric('Donated', donated)),
+                      Expanded(child: _metric('Discarded', discarded)),
+                    ],
                   ),
                   const SizedBox(height: 12),
-                ],
-                Row(
-                  children: [
-                    Expanded(child: _metric(day.allocationOpen
-                        ? 'To allocate' : 'Unallocated (historical)',
-                        unallocated)),
-                    Expanded(child: _metric('Donated', donated)),
-                    Expanded(child: _metric('Discarded', discarded)),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _search,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    labelText: 'Search bread category',
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: _search.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: 'Clear search',
-                            icon: const Icon(Icons.clear),
-                            onPressed: () {
-                              _search.clear();
-                              setState(() {});
-                            },
-                          ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    for (final (filter, label) in [
-                      (_LeftoverFilter.all, 'All'),
-                      (_LeftoverFilter.toAllocate, 'To allocate'),
-                      (_LeftoverFilter.donated, 'Donated'),
-                      (_LeftoverFilter.discarded, 'Discarded'),
-                    ])
-                      ChoiceChip(
-                        label: Text(label),
-                        selected: _filter == filter,
-                        onSelected: (_) => setState(() {
-                          _filter = filter;
-                          _filterChosen = true;
-                        }),
-                      ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${visible.length} of ${rows.length} categories',
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: query.isEmpty && _filter == _LeftoverFilter.all
+                  TextField(
+                    controller: _search,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      labelText: 'Search bread category',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _search.text.isEmpty
                           ? null
-                          : () => setState(() {
-                              _search.clear();
-                              _filter = _LeftoverFilter.all;
-                              _filterChosen = true;
-                            }),
-                      child: const Text('Clear filters'),
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              icon: const Icon(Icons.clear),
+                              onPressed: () {
+                                _search.clear();
+                                setState(() {});
+                              },
+                            ),
                     ),
-                  ],
-                ),
-                if (visible.isEmpty && rows.isNotEmpty)
-                  const Text('No matching bread categories.'),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final (filter, label) in [
+                        (_LeftoverFilter.all, 'All'),
+                        (_LeftoverFilter.toAllocate, 'To allocate'),
+                        (_LeftoverFilter.donated, 'Donated'),
+                        (_LeftoverFilter.discarded, 'Discarded'),
+                      ])
+                        ChoiceChip(
+                          label: Text(label),
+                          selected: _filter == filter,
+                          onSelected: (_) => setState(() {
+                            _filter = filter;
+                          }),
+                        ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${visible.length} of ${rows.length} categories',
+                        ),
+                      ),
+                      TextButton(
+                        onPressed:
+                            query.isEmpty && _filter == _LeftoverFilter.all
+                            ? null
+                            : () => setState(() {
+                                _search.clear();
+                                _filter = _LeftoverFilter.all;
+                              }),
+                        child: const Text('Clear filters'),
+                      ),
+                    ],
+                  ),
+                  if (visible.isEmpty && rows.isNotEmpty)
+                    const Text('No matching bread categories.'),
+                ],
               ],
               if (_loading || _busy) const LinearProgressIndicator(),
               if (_error != null)
@@ -396,148 +409,318 @@ class _LeftoverManagementScreenState extends State<LeftoverManagementScreen>
                   padding: EdgeInsets.only(top: 20),
                   child: Text('No completed simulation results for this date.'),
                 ),
-              for (final row in visible)
-                Card(
-                  color: Colors.white,
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          row.breadCategoryName,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _metric(
-                                'To allocate',
-                                row.remainingUnallocated,
-                              ),
-                            ),
-                            Expanded(child: _metric('Donated', row.donated)),
-                            Expanded(child: _metric('Discarded', row.wasted)),
-                          ],
-                        ),
-                        if (row.leftover > 0)
-                          ExpansionTile(
-                            tilePadding: EdgeInsets.zero,
-                            title: const Text('Allocation details'),
-                            children: [
-                              Align(
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  'Total leftover: ${row.leftover} units',
-                                ),
-                              ),
-                            ],
+              if (!_history)
+                for (final row in visible)
+                  Card(
+                    color: Colors.white,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            row.breadCategoryName,
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.bold),
                           ),
-                        if (_manager && day?.allocationOpen == true &&
-                            row.remainingUnallocated > 0)
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            children: [
-                              OutlinedButton(
-                                onPressed: _busy
-                                    ? null
-                                    : () => _allocate(row, donation: true),
-                                child: const Text('Donate'),
-                              ),
-                              OutlinedButton(
-                                onPressed: _busy
-                                    ? null
-                                    : () => _allocate(row, donation: false),
-                                child: const Text('Dispose'),
-                              ),
-                            ],
+                          Text(
+                            '${row.remainingUnallocated} ${row.remainingUnallocated == 1 ? "unit" : "units"} ${day?.allocationOpen == true ? "to allocate" : "unallocated"}',
+                            style: Theme.of(context).textTheme.titleMedium,
                           ),
-                      ],
-                    ),
-                  ),
-                ),
-              if (_manager && _waste.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                ExpansionTile(
-                  title: const Text('Disposal history'),
-                  children: [
-                    for (final record in _waste)
-                      ListTile(
-                        title: Text(
-                          '${record.reason} · ${record.quantity} units',
-                        ),
-                        subtitle: Text(
-                          _day!.items
-                                  .where(
-                                    (row) =>
-                                        row.dailyResultId ==
-                                        record.dailyResultId,
-                                  )
-                                  .map((row) => row.breadCategoryName)
-                                  .firstOrNull ??
-                              'Bread',
-                        ),
-                        trailing: record.notes == null
-                            ? null
-                            : IconButton(
-                                tooltip: 'View notes',
-                                icon: const Icon(Icons.notes_outlined),
-                                onPressed: () => showDialog<void>(
-                                  context: context,
-                                  builder: (context) => AlertDialog(
-                                    title: const Text('Notes'),
-                                    content: Text(record.notes!),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(context),
-                                        child: const Text('Close'),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                      ),
-                  ],
-                ),
-              ],
-              if (_manager && _donations.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                ExpansionTile(
-                  title: const Text('Donation history'),
-                  children: [
-                    for (final donation in _donations)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text(
-                              '${donation.quantity} units - ${donation.charityPartnerName}',
-                            ),
-                            Text(donation.status),
-                            if (donation.status == 'PENDING' ||
-                                donation.status == 'COLLECTED')
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: TextButton(
+                          Text(
+                            '${row.leftover} left over \u00b7 ${row.donated} donated \u00b7 ${row.wasted} discarded',
+                          ),
+                          if (row.reserved > 0)
+                            Text('${row.reserved} awaiting handover'),
+                          if (_manager &&
+                              day?.allocationOpen == true &&
+                              row.remainingUnallocated > 0)
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              children: [
+                                FilledButton(
                                   onPressed: _busy
                                       ? null
-                                      : () => _advance(donation),
-                                  child: const Text('Confirm handover'),
+                                      : () => _allocate(row, donation: true),
+                                  child: const Text('Donate'),
                                 ),
-                              ),
-                          ],
-                        ),
+                                OutlinedButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _allocate(row, donation: false),
+                                  child: const Text('Dispose'),
+                                ),
+                              ],
+                            ),
+                        ],
                       ),
-                  ],
+                    ),
+                  ),
+              if (_history && day != null && !_loading)
+                _History(
+                  key: ValueKey((day.date, _loadVersion)),
+                  day: day,
+                  gateway: _gateway,
+                  onHandover: _busy ? null : _advance,
                 ),
-              ],
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+String _dayLabel(String value) {
+  final date = DateTime.parse(value);
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  return '${days[date.weekday - 1]}, ${date.day} ${months[date.month - 1]} ${date.year}';
+}
+
+class _History extends StatefulWidget {
+  const _History({
+    super.key,
+    required this.day,
+    required this.gateway,
+    required this.onHandover,
+  });
+  final LeftoverDay day;
+  final LeftoverGateway gateway;
+  final ValueChanged<DonationRow>? onHandover;
+  @override
+  State<_History> createState() => _HistoryState();
+}
+
+class _HistoryState extends State<_History> {
+  final _rows =
+      <
+        ({
+          DateTime? at,
+          String? result,
+          int qty,
+          String detail,
+          DonationRow? donation,
+          String? note,
+        })
+      >[];
+  bool _moreDonations = true, _moreWaste = true, _loading = false;
+  String? _error;
+  int _page = 0;
+  @override
+  void initState() {
+    super.initState();
+    _more();
+  }
+
+  Future<void> _more() async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final (donations, waste) = await (
+        _moreDonations
+            ? widget.gateway.donations(widget.day.date, page: _page + 1)
+            : Future.value(<DonationRow>[]),
+        _moreWaste
+            ? widget.gateway.waste(widget.day.date, page: _page + 1)
+            : Future.value(<WasteRow>[]),
+      ).wait;
+      if (!mounted) return;
+      setState(() {
+        _page++;
+        _moreDonations = donations.length == 50;
+        _moreWaste = waste.length == 50;
+        _rows.addAll([
+          for (final d in donations)
+            (
+              at: d.createdAt,
+              result: d.dailyResultId,
+              qty: d.quantity,
+              detail: d.charityPartnerName,
+              note: null,
+              donation: d,
+            ),
+          for (final w in waste)
+            (
+              at: w.createdAt,
+              result: w.dailyResultId,
+              qty: w.quantity,
+              detail: w.reason,
+              note: w.notes?.trim(),
+              donation: null,
+            ),
+        ]);
+        _rows.sort(
+          (a, b) => (b.at?.microsecondsSinceEpoch ?? 0).compareTo(
+            a.at?.microsecondsSinceEpoch ?? 0,
+          ),
+        );
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not load allocation history.');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  String _units(int quantity) =>
+      '$quantity ${quantity == 1 ? 'unit' : 'units'}';
+
+  String _statusLabel(String status) {
+    final label = status.toLowerCase().replaceAll('_', ' ');
+    return label.isEmpty
+        ? 'Unknown'
+        : '${label[0].toUpperCase()}${label.substring(1)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final names = {
+      for (final r in widget.day.items) r.dailyResultId: r.breadCategoryName,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('History for bread produced on ${_dayLabel(widget.day.date)}'),
+        const SizedBox(height: 8),
+        for (final isDonation in [true, false])
+          Card(
+            color: Colors.white,
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  color: isDonation
+                      ? const Color(0xFFE6F1E7)
+                      : const Color(0xFFF4E3D9),
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isDonation
+                            ? Icons.volunteer_activism_outlined
+                            : Icons.delete_outline,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${isDonation ? 'Donations' : 'Disposals'} \u00b7 '
+                          '${_units(widget.day.items.fold(0, (sum, row) => sum + (isDonation ? row.donated : row.wasted)))}',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                for (final (index, record)
+                    in _rows
+                        .where((r) => (r.donation != null) == isDonation)
+                        .indexed) ...[
+                  if (index > 0)
+                    const Divider(height: 1, indent: 12, endIndent: 12),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                names[record.result] ?? 'Bread',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _units(record.qty),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          record.detail,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        if (record.donation case final donation?) ...[
+                          Chip(
+                            label: Text(_statusLabel(donation.status)),
+                            visualDensity: VisualDensity.compact,
+                            labelStyle: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          if ([
+                            'PENDING',
+                            'COLLECTED',
+                          ].contains(donation.status))
+                            TextButton(
+                              onPressed: widget.onHandover == null
+                                  ? null
+                                  : () => widget.onHandover!(donation),
+                              child: const Text('Confirm handover'),
+                            ),
+                        ],
+                        if (record.note?.isNotEmpty == true)
+                          ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            expandedCrossAxisAlignment:
+                                CrossAxisAlignment.stretch,
+                            shape: const Border(),
+                            dense: true,
+                            title: const Text('View note'),
+                            children: [Text(record.note!)],
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (!_loading &&
+                    _error == null &&
+                    !_rows.any((r) => (r.donation != null) == isDonation))
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                      isDonation
+                          ? 'No donation records.'
+                          : 'No disposal records.',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        if (_loading)
+          const LinearProgressIndicator()
+        else if (_error != null) ...[
+          Text(_error!),
+          TextButton(onPressed: _more, child: const Text('Retry')),
+        ] else if (_moreWaste || _moreDonations)
+          TextButton(onPressed: _more, child: const Text('Load more')),
+      ],
     );
   }
 }

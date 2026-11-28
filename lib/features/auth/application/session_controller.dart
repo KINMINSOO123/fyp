@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/network/api_exception.dart';
 import '../../profile/data/profile_service.dart';
 import '../../profile/domain/user_profile.dart';
+import '../../notifications/data/push_registration_manager.dart';
 import '../data/auth_service.dart';
 
 enum SessionStatus {
@@ -41,11 +42,67 @@ class SessionController extends ChangeNotifier {
   SessionStatus get status => _status;
   UserProfile? get profile => _profile;
   String? get errorMessage => _errorMessage;
+  bool _waitingForGoogle = false;
+  bool _googleCancelled = false;
+  bool get waitingForGoogle => _waitingForGoogle;
+
+  Future<void> signInWithGoogle() async {
+    if (_status != SessionStatus.signedOut) return;
+    _googleCancelled = false;
+    _waitingForGoogle = true;
+    _status = SessionStatus.signingIn;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      await _authService.openGoogleSignIn();
+    } on Exception {
+      if (_waitingForGoogle) _failGoogle(AuthService.googleRetry);
+    }
+  }
+
+  void cancelGoogleSignIn() {
+    if (!_waitingForGoogle) return;
+    _googleCancelled = true;
+    _failGoogle(null);
+  }
+
+  Future<void> completeGoogleSignIn(Uri link) async {
+    if (_googleCancelled ||
+        (_status != SessionStatus.signedOut && !_waitingForGoogle)) {
+      return;
+    }
+    _waitingForGoogle = false;
+    _status = SessionStatus.signingIn;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      await _authService.completeGoogleSignIn(link);
+      await _loadProfile(googleSignIn: true);
+    } on AuthServiceException catch (error) {
+      _failGoogle(error.message);
+    } on Exception {
+      _failGoogle(AuthService.googleRetry);
+    }
+  }
+
+  void _failGoogle(String? message) {
+    _waitingForGoogle = false;
+    _errorMessage = message;
+    _status = SessionStatus.signedOut;
+    notifyListeners();
+  }
+
+  Future<void> endSessionAfterPasswordReset(String userId) async {
+    if (_authService.currentSession?.user.id == userId) {
+      await signOut();
+    }
+  }
 
   Future<void> initialize() async {
     _authSubscription = _authService.authStateChanges.listen(
       (authState) {
         if (authState.event == AuthChangeEvent.signedOut) {
+          unawaited(PushRegistrationManager.instance.stop());
           _profile = null;
           _status = SessionStatus.signedOut;
           notifyListeners();
@@ -95,15 +152,20 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    if (_status == SessionStatus.signingOut) return;
     _status = SessionStatus.signingOut;
     _errorMessage = null;
     notifyListeners();
 
     try {
+      await PushRegistrationManager.instance.stop();
       await _authService.signOut();
     } on AuthServiceException catch (error) {
       _errorMessage = error.message;
       _status = SessionStatus.authenticated;
+      if (_profile case final profile?) {
+        unawaited(PushRegistrationManager.instance.start(profile.userId));
+      }
       notifyListeners();
       return;
     }
@@ -113,7 +175,10 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _loadProfile({bool restoringSession = false}) async {
+  Future<void> _loadProfile({
+    bool restoringSession = false,
+    bool googleSignIn = false,
+  }) async {
     _status = SessionStatus.loadingProfile;
     _errorMessage = null;
     notifyListeners();
@@ -133,10 +198,12 @@ class SessionController extends ChangeNotifier {
         }
 
         _profile = null;
-        _errorMessage = restoringSession &&
-                error.statusCode == 401 &&
-                error.code != 'PROFILE_REQUIRED' &&
-                error.code != 'ACCOUNT_INACTIVE'
+        _errorMessage = googleSignIn && error.code == 'PROFILE_REQUIRED'
+            ? AuthService.googleUnregistered
+            : restoringSession &&
+                  error.statusCode == 401 &&
+                  error.code != 'PROFILE_REQUIRED' &&
+                  error.code != 'ACCOUNT_INACTIVE'
             ? null
             : error.message;
         _status = SessionStatus.signedOut;
@@ -154,7 +221,11 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  Future<bool> updateFullName(String fullName) async {
+  Future<bool> updateFullName(
+    String fullName, {
+    bool changePhoto = false,
+    String? photoJpeg,
+  }) async {
     if (_profile == null) {
       return false;
     }
@@ -164,7 +235,11 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      _profile = await _profileService.updateFullName(fullName);
+      _profile = await _profileService.updateFullName(
+        fullName,
+        changePhoto: changePhoto,
+        photoJpeg: photoJpeg,
+      );
 
       return true;
     } on ApiException catch (error) {

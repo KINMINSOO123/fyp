@@ -65,12 +65,15 @@ class NotificationService {
     return data.cast<Map<String, dynamic>>();
   }
 
-  Future<String> registerToken(String token) async {
+  Future<String> registerToken(String token, {String? previousId}) async {
+    final body = {'token': token, 'deviceInfo': 'Android'};
     final data = _map(
-      await _apiClient.postJson('/api/fcm-tokens', {
-        'token': token,
-        'deviceInfo': 'Android',
-      }),
+      previousId == null
+          ? await _apiClient.postJson('/api/fcm-tokens', body)
+          : await _apiClient.patchJson(
+              '/api/fcm-tokens/${Uri.encodeComponent(previousId)}',
+              body,
+            ),
     );
     if (data['id'] is! String) {
       throw const FormatException('Invalid device registration.');

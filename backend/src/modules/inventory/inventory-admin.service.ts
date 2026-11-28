@@ -1,3 +1,4 @@
+import { validateCategoryPhoto } from "./category-photo.js";
 import { AppError } from "../../shared/AppError.js";
 import { isCalendarDate } from "../prediction/history-selection.service.js";
 import type { InventoryAdminRepo } from "./inventory-admin.repo.js";
@@ -44,6 +45,26 @@ function id(value: unknown): string {
   return value;
 }
 
+function batchReceipt(input: unknown, linked = false) {
+  const fields = ["ingredientId", "receivedDate", "expiryDate", "quantityGrams",
+    "unitCostSnapshot", "source", "receiptKey"];
+  const raw = object(input, linked ? [...fields, "restockRequestItemId"] : fields);
+  const receivedDate = string(raw.receivedDate, "Receipt date", 10);
+  const expiryDate = string(raw.expiryDate, "Expiry date", 10);
+  if (!isCalendarDate(receivedDate) || !isCalendarDate(expiryDate) || expiryDate <= receivedDate ||
+      (raw.source !== null && (typeof raw.source !== "string" || !raw.source.trim()))) {
+    throw new AppError(400, "VALIDATION_ERROR", "Invalid batch dates or source.");
+  }
+  return {
+    ingredientId: id(raw.ingredientId), receivedDate, expiryDate,
+    quantityGrams: quantity(raw.quantityGrams, "Receipt quantity", false),
+    unitCostSnapshot: money(raw.unitCostSnapshot, "Batch unit cost"),
+    source: raw.source === null ? null : (raw.source as string).trim(),
+    receiptKey: id(raw.receiptKey).toLowerCase(),
+    ...(linked ? { restockRequestItemId: id(raw.restockRequestItemId) } : {}),
+  };
+}
+
 export class InventoryAdminService {
   constructor(private readonly providedRepo?: DataRepo,
     private readonly providedRestockRepo?: Pick<RestockRepo, "receiveLinked">) {}
@@ -61,7 +82,7 @@ export class InventoryAdminService {
   }
   async listBatches(query: unknown) {
     if (!query || typeof query !== "object" || Array.isArray(query) ||
-        Object.keys(query).some((key) => !["ingredientId", "page"].includes(key))) {
+        Object.keys(query).some((key) => !["ingredientId", "batchReference", "page"].includes(key))) {
       throw new AppError(400, "VALIDATION_ERROR", "Invalid batch filters.");
     }
     const params = query as Record<string, unknown>;
@@ -70,16 +91,27 @@ export class InventoryAdminService {
     if (!Number.isSafeInteger(page) || page < 1 || page > 10000) {
       throw new AppError(400, "VALIDATION_ERROR", "Invalid batch page.");
     }
-    return (await this.repo()).listBatches(ingredientId, page);
+    const reference = params.batchReference;
+    if (reference !== undefined && (typeof reference !== "string" ||
+        !/^(?:#?[0-9a-f]{8}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(reference))) {
+      throw new AppError(400, "VALIDATION_ERROR", "Enter an eight-character batch reference or a full batch ID.");
+    }
+    return (await this.repo()).listBatches(ingredientId, page, reference?.replace(/^#/, "").toLowerCase());
   }
 
   async saveCategory(actor: string, input: unknown, categoryId?: string) {
     const categoryFields = ["name", "description", "displayOrder",
       "shelfLifeHours", "sellingPrice", "isActive"];
+    const hasPhotoChange = Boolean(input && typeof input === "object" &&
+      Object.hasOwn(input, "photoJpeg"));
+    if (hasPhotoChange) categoryFields.push("photoJpeg");
     const raw = object(input, categoryId ? categoryFields :
       [...categoryFields, "requestId"]);
     const requestId = categoryId ? null : id(raw.requestId);
     const name = string(raw.name, "Category name");
+    if (hasPhotoChange && raw.photoJpeg !== null) {
+      validateCategoryPhoto(raw.photoJpeg);
+    }
     if (raw.description !== null && typeof raw.description !== "string") {
       throw new AppError(400, "VALIDATION_ERROR", "Invalid category description.");
     }
@@ -94,6 +126,7 @@ export class InventoryAdminService {
       description: raw.description === null ? null : raw.description.trim() || null,
       displayOrder: raw.displayOrder, shelfLifeHours: raw.shelfLifeHours,
       sellingPrice: money(raw.sellingPrice, "Selling price"), isActive: raw.isActive,
+      ...(hasPhotoChange ? { photoJpeg: raw.photoJpeg } : {}),
     });
   }
 
@@ -133,33 +166,38 @@ export class InventoryAdminService {
   async receiveBatch(actor: string, input: unknown) {
     const linked = input && typeof input === "object" && !Array.isArray(input) &&
       "restockRequestItemId" in input;
-    const raw = object(input, linked ? ["ingredientId", "receivedDate",
-      "expiryDate", "quantityGrams", "unitCostSnapshot", "source",
-      "restockRequestItemId", "receiptKey"] : ["ingredientId",
-      "receivedDate", "expiryDate", "quantityGrams", "unitCostSnapshot",
-      "source", "receiptKey"]);
-    const receiptKey = id(raw.receiptKey);
-    const receivedDate = string(raw.receivedDate, "Receipt date", 10);
-    const expiryDate = string(raw.expiryDate, "Expiry date", 10);
-    if (!isCalendarDate(receivedDate) || !isCalendarDate(expiryDate) || expiryDate <= receivedDate ||
-        (raw.source !== null && (typeof raw.source !== "string" || !raw.source.trim()))) {
-      throw new AppError(400, "VALIDATION_ERROR", "Invalid batch dates or source.");
-    }
-    const payload = {
-      ingredientId: id(raw.ingredientId), receivedDate, expiryDate,
-      quantityGrams: quantity(raw.quantityGrams, "Receipt quantity", false),
-      unitCostSnapshot: money(raw.unitCostSnapshot, "Batch unit cost"),
-      source: raw.source === null ? null : (raw.source as string).trim(),
-      receiptKey,
-    };
-    if (linked) {
+    const { restockRequestItemId, ...payload } = batchReceipt(input, !!linked);
+    if (restockRequestItemId) {
       const repo = this.providedRestockRepo ?? new (await import(
         "./restock.repo.js")).RestockRepo();
-      const { receiptKey: _, ...linkedPayload } = payload;
-      return repo.receiveLinked(actor, id(raw.restockRequestItemId),
+      const { receiptKey, ...linkedPayload } = payload;
+      return repo.receiveLinked(actor, restockRequestItemId,
         receiptKey, linkedPayload);
     }
     return (await this.repo()).mutate(actor, "RECEIVE_BATCH", payload);
+  }
+
+  async receiveBatches(actor: string, input: unknown) {
+    const { rows } = object(input, ["rows"]);
+    if (!Array.isArray(rows) || rows.length < 1 || rows.length > 50) {
+      throw new AppError(400, "VALIDATION_ERROR", "Enter 1 to 50 batch rows.");
+    }
+    const keys = new Set<string>();
+    const receipts = rows.map((row: unknown, index) => {
+      try {
+        const receipt = batchReceipt(row);
+        if (receipt.quantityGrams >= 100_000_000_000 ||
+            receipt.unitCostSnapshot >= 10_000_000_000 || keys.has(receipt.receiptKey)) {
+          throw new AppError(400, "VALIDATION_ERROR", "Invalid amount or repeated receipt key.");
+        }
+        keys.add(receipt.receiptKey);
+        return receipt;
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+        throw new AppError(400, error.code, `Batch ${index + 1}: ${error.message}`);
+      }
+    });
+    return (await this.repo()).mutate(actor, "RECEIVE_BATCHES", { rows: receipts });
   }
 
   async adjustBatch(actor: string, batchId: string, input: unknown) {

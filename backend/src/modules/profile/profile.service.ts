@@ -1,10 +1,12 @@
 import { AppError } from "../../shared/AppError.js";
 import type { ProfileRepo } from "./profile.repo.js";
 import type { UserProfile } from "./profile.model.js";
+import { validateCategoryPhoto } from "../inventory/category-photo.js";
 
 export class ProfileService {
   constructor(
-    private readonly profileRepo?: Pick<ProfileRepo, "updateFullName">,
+    private readonly profileRepo?: Pick<ProfileRepo, "updateFullName"> &
+      Partial<Pick<ProfileRepo, "updatePhoto" | "getPhoto">>,
   ) {}
 
   async updateOwnProfile(
@@ -24,7 +26,7 @@ export class ProfileService {
     }
 
     const body = input as Record<string, unknown>;
-    const allowedFields = new Set(["fullName"]);
+    const allowedFields = new Set(["fullName", "photoJpeg"]);
 
     const unsupportedField = Object.keys(body).find(
       (field) => !allowedFields.has(field),
@@ -59,7 +61,26 @@ export class ProfileService {
     const profileRepo = this.profileRepo ?? new (
       await import("./profile.repo.js")
     ).ProfileRepo();
-    const updatedProfile = await profileRepo.updateFullName(userId, fullName);
+    const hasPhotoChange = Object.hasOwn(body, "photoJpeg");
+    let updatedProfile;
+    if (hasPhotoChange) {
+      let jpeg: string | null = null;
+      if (body.photoJpeg !== null) {
+        try { jpeg = validateCategoryPhoto(body.photoJpeg); }
+        catch {
+          throw new AppError(400, "INVALID_PROFILE_PHOTO", "Choose a valid profile photo and try again.");
+        }
+      }
+      if (!profileRepo.updatePhoto) throw new AppError(503, "PROFILE_PHOTO_SAVE_FAILED",
+        "Couldn’t save your photo. Try again.");
+      try {
+        updatedProfile = await profileRepo.updatePhoto(userId, fullName, jpeg);
+      } catch {
+        throw new AppError(503, "PROFILE_PHOTO_SAVE_FAILED", "Couldn’t save your photo. Try again.");
+      }
+    } else {
+      updatedProfile = await profileRepo.updateFullName(userId, fullName);
+    }
 
     if (!updatedProfile) {
       throw new AppError(
@@ -71,4 +92,14 @@ export class ProfileService {
 
     return updatedProfile;
   }
+
+  async photo(userId: string) {
+    const repo = this.profileRepo ?? new (await import("./profile.repo.js")).ProfileRepo();
+    try {
+      return await repo.getPhoto?.(userId) ?? { photoUrl: null, hasPhoto: false };
+    } catch {
+      return { photoUrl: null, hasPhoto: false };
+    }
+  }
 }
+

@@ -19,9 +19,14 @@ class ProfileService {
     return UserProfile.fromJson(data);
   }
 
-  Future<UserProfile> updateFullName(String fullName) async {
+  Future<UserProfile> updateFullName(
+    String fullName, {
+    bool changePhoto = false,
+    String? photoJpeg,
+  }) async {
     final response = await _apiClient.patchJson('/api/profile/me', {
       'fullName': fullName,
+      if (changePhoto) 'photoJpeg': photoJpeg,
     });
 
     final data = response['data'];

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -12,8 +13,17 @@ Future<void> main() async {
   await Supabase.initialize(
     url: AppConfig.supabaseUrl,
     publishableKey: AppConfig.supabasePublishableKey,
+    // Password reset links use an isolated recovery client in AuthGate.
+    authOptions: const FlutterAuthClientOptions(detectSessionInUri: false),
   );
-  if (AppConfig.firebaseConfigured) {
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    try {
+      await Firebase.initializeApp();
+    } catch (_) {
+      // Android builds without google-services.json can use Dart defines.
+    }
+  }
+  if (Firebase.apps.isEmpty && AppConfig.firebaseConfigured) {
     try {
       await Firebase.initializeApp(
         options: const FirebaseOptions(

@@ -76,7 +76,9 @@ class _PosGateway implements PosSimulationGateway {
   _PosGateway({
     this.categoryName = 'Wholemeal Bread',
     this.snapshotOverrides = const {},
+    this.extraBread = false,
   });
+  final bool extraBread;
   final String categoryName;
   final Map<String, dynamic> snapshotOverrides;
   @override
@@ -86,44 +88,48 @@ class _PosGateway implements PosSimulationGateway {
       SimulationResult.fromJson({
         'date': date,
         'items': [
-          {
-            'breadCategoryName': categoryName,
-            'predictedUnitsSold': 20,
-            'simulatedDemand': 30,
-            'simulationMethod': 'INDEPENDENT_CURRENT_WEATHER_V3',
-            'simulationSnapshot': {
-              'baseline': {'value': 30, 'source': 'MANUAL'},
-              'scenarioVersion': 1,
-              'weatherCondition': 'RAIN',
-              'currentWeather': {
-                'provider': 'OPENWEATHER_CURRENT',
-                'condition': 'RAIN',
-                'providerTimestamp': '2026-11-12T03:55:00.000Z',
-                'fetchedAt': '2026-11-12T04:00:00.000Z',
-                'location': {'latitude': 3.203, 'longitude': 101.723},
-                'requestedLocation': {'latitude': 3.203, 'longitude': 101.723},
+          for (final name in [categoryName, if (extraBread) 'Butter Bun'])
+            {
+              'breadCategoryName': name,
+              'predictedUnitsSold': 20,
+              'simulatedDemand': 30,
+              'simulationMethod': 'INDEPENDENT_CURRENT_WEATHER_V3',
+              'simulationSnapshot': {
+                'baseline': {'value': 30, 'source': 'MANUAL'},
+                'scenarioVersion': 1,
+                'weatherCondition': 'RAIN',
+                'currentWeather': {
+                  'provider': 'OPENWEATHER_CURRENT',
+                  'condition': 'RAIN',
+                  'providerTimestamp': '2026-11-12T03:55:00.000Z',
+                  'fetchedAt': '2026-11-12T04:00:00.000Z',
+                  'location': {'latitude': 3.203, 'longitude': 101.723},
+                  'requestedLocation': {
+                    'latitude': 3.203,
+                    'longitude': 101.723,
+                  },
+                },
+                'holiday': false,
+                'weekdayFactor': 1,
+                'holidayFactor': 1,
+                'weatherFactor': 1,
+                'variationPct': 0,
+                ...snapshotOverrides,
               },
-              'holiday': false,
-              'weekdayFactor': 1,
-              'holidayFactor': 1,
-              'weatherFactor': 1,
-              'variationPct': 0,
-              ...snapshotOverrides,
+              'predictionMode': 'COLD_START',
+              'confidence': null,
+              'modelVersionId': null,
+              'produced': 25,
+              'unitsSold': 25,
+              'lostSales': 5,
+              'leftover': 0,
+              'remainingUnallocatedLeftover': 0,
+              'salesPredictionError': 5,
+              'revenue': 50,
+              'ingredientCost': 10,
+              'grossProfit': 40,
+              'dataOrigin': 'SIMULATION_GENERATED',
             },
-            'predictionMode': 'COLD_START',
-            'confidence': null,
-            'modelVersionId': null,
-            'produced': 25,
-            'unitsSold': 25,
-            'lostSales': 5,
-            'leftover': 0,
-            'remainingUnallocatedLeftover': 0,
-            'salesPredictionError': 5,
-            'revenue': 50,
-            'ingredientCost': 10,
-            'grossProfit': 40,
-            'dataOrigin': 'SIMULATION_GENERATED',
-          },
         ],
       });
   @override
@@ -145,6 +151,74 @@ void main() {
     expect(after.isCompleteFor('2026-11-24'), isFalse);
     expect(after.items.single.leftover, 0);
   });
+
+  testWidgets(
+    'today and saved dates open the saved weather explanation above manager navigation',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            bottomNavigationBar: const Text('Manager navigation'),
+            body: Navigator(
+              onGenerateRoute: (_) => MaterialPageRoute<void>(
+                builder: (_) => PosSimulationScreen(
+                  role: UserRole.bakeryManager,
+                  gateway: _PosGateway(
+                    extraBread: true,
+                    snapshotOverrides: {'weatherFactor': 0.95},
+                  ),
+                  planningGateway: _UnusedPlanningGateway(),
+                  predictionGateway: _UnusedPredictionGateway(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final day in ['2026-11-12', '2026-11-11']) {
+        if (day.endsWith('11')) {
+          await tester.scrollUntilVisible(
+            find.text('Change date'),
+            -300,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.tap(find.text('Change date'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('11').last);
+          await tester.tap(find.text('OK'));
+          await tester.pumpAndSettle();
+        }
+        expect(find.text(day), findsOneWidget);
+        expect(find.text('Butter Bun'), findsOneWidget);
+        expect(find.text('Wholemeal Bread'), findsOneWidget);
+        expect(find.text('Revenue'), findsNothing);
+        await tester.tap(find.text('View details').first);
+        await tester.pumpAndSettle();
+        final info = find.byTooltip('About weather and calendar');
+        await tester.scrollUntilVisible(
+          info.hitTestable(),
+          180,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(info);
+        await tester.pumpAndSettle();
+        final dialog = tester.element(find.byType(AlertDialog));
+        expect(
+          Navigator.of(dialog),
+          same(Navigator.of(dialog, rootNavigator: true)),
+        );
+        expect(
+          find.text(
+            'Rain reduced simulated demand by 5%. No KL public holiday adjustment was applied.',
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Close'));
+        await tester.pumpAndSettle();
+      }
+    },
+  );
 
   testWidgets('scenario adjustments preserve missing and separate variation', (
     tester,
@@ -171,10 +245,15 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('About this simulation'));
     await tester.pumpAndSettle();
-    expect(find.text('This is a demo simulation. No real customer transactions are recorded.'), findsOneWidget);
+    expect(
+      find.text(
+        'This is a demo simulation. No real customer transactions are recorded.',
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
-    final details = find.text('Scenario details');
+    final details = find.text('View details');
     await tester.scrollUntilVisible(
       details,
       300,
@@ -216,7 +295,7 @@ void main() {
       find.text('No bread categories match this search and filter.'),
       findsOneWidget,
     );
-    await tester.tap(find.text('Stockout'));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Stockout'));
     await tester.pumpAndSettle();
     expect(find.text('1 of 1 categories'), findsOneWidget);
     await tester.tap(find.byTooltip('Clear search'));
@@ -260,14 +339,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Predicted sales'), findsOneWidget);
-      expect(find.text('Simulated customer demand'), findsOneWidget);
-      expect(find.text('Production quantity'), findsOneWidget);
-      expect(find.text('Units sold'), findsOneWidget);
-      expect(find.text('Lost sales'), findsOneWidget);
-      expect(find.text('Leftover'), findsOneWidget);
+      expect(find.text('Predicted demand'), findsNothing);
+      expect(
+        find.text('25 sold · 0 leftover · 5 unmet demand'),
+        findsOneWidget,
+      );
       expect(find.text('INDEPENDENT_CURRENT_WEATHER_V3'), findsNothing);
-      final details = find.text('Scenario details');
+      final details = find.text('View details');
       await tester.scrollUntilVisible(
         details,
         300,
@@ -326,7 +404,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    final details = find.text('Scenario details');
+    final details = find.text('View details');
     await tester.scrollUntilVisible(
       details,
       300,

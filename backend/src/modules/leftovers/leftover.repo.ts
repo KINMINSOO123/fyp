@@ -10,6 +10,7 @@ export interface LeftoverSummary {
   unitsSold: number;
   leftover: number;
   donated: number;
+  reservedForHandover?: number;
   wasted: number;
   remainingUnallocated: number;
   dataOrigin: "SIMULATION_GENERATED";
@@ -41,6 +42,7 @@ function summary(row: Record<string, unknown>): LeftoverSummary {
     unitsSold: int(row.units_sold, "units sold"),
     leftover: int(row.leftover, "leftover"),
     donated: int(row.donated, "donated"),
+    reservedForHandover: int(row.reserved_for_handover, "reserved for handover"),
     wasted: int(row.wasted, "wasted"),
     remainingUnallocated: int(row.remaining_unallocated_leftover, "remaining leftover"),
     dataOrigin: "SIMULATION_GENERATED",
@@ -53,7 +55,19 @@ function summary(row: Record<string, unknown>): LeftoverSummary {
 }
 
 export class LeftoverRepo {
-  async listWaste(date: string) {
+  async listWaste(date: string, page?: number) {
+    if (page !== undefined) {
+      const { data, error } = await supabaseAdmin.from("waste_records")
+        .select("id,daily_result_id,quantity,disposal_reason,reason_code,notes,created_at,daily_results!inner(result_date)")
+        .eq("daily_results.result_date", date)
+        .order("created_at", { ascending: false }).order("id", { ascending: false })
+        .range((page - 1) * 50, page * 50 - 1);
+      if (error || !data) throw new AppError(503, "WASTE_HISTORY_UNAVAILABLE", "Unable to load disposal history.");
+      return data.map(row => ({ id: row.id, dailyResultId: row.daily_result_id,
+        quantity: row.quantity, reasonCode: row.reason_code,
+        legacyReason: row.reason_code === null ? row.disposal_reason : null,
+        notes: row.notes, createdAt: row.created_at }));
+    }
     const rows: Array<{ id: string; dailyResultId: string; quantity: number;
       reasonCode: string | null; legacyReason: string | null; notes: string | null }> = [];
     for (let offset = 0; ; offset += 500) {
@@ -82,7 +96,7 @@ export class LeftoverRepo {
 
   async list(date: string, categoryId: string | null): Promise<LeftoverSummary[]> {
     let query = supabaseAdmin.from("leftover_allocation_summary")
-      .select("daily_result_id, result_date, bread_category_id, bread_category_name, produced, units_sold, leftover, donated, wasted, remaining_unallocated_leftover")
+      .select("daily_result_id, result_date, bread_category_id, bread_category_name, produced, units_sold, leftover, donated, reserved_for_handover, wasted, remaining_unallocated_leftover")
       .eq("result_date", date);
     if (categoryId) query = query.eq("bread_category_id", categoryId);
     const { data, error } = await query.order("bread_category_name", { ascending: true });
@@ -95,7 +109,7 @@ export class LeftoverRepo {
 
   async find(resultId: string): Promise<LeftoverSummary> {
     const { data, error } = await supabaseAdmin.from("leftover_allocation_summary")
-      .select("daily_result_id, result_date, bread_category_id, bread_category_name, produced, units_sold, leftover, donated, wasted, remaining_unallocated_leftover")
+      .select("daily_result_id, result_date, bread_category_id, bread_category_name, produced, units_sold, leftover, donated, reserved_for_handover, wasted, remaining_unallocated_leftover")
       .eq("daily_result_id", resultId).maybeSingle();
     if (error) throw new AppError(503, "LEFTOVER_SCHEMA_NOT_READY",
       "The leftover summary migration is unavailable.");
@@ -175,7 +189,7 @@ export class LeftoverRepo {
     if (!results.data.length) return { date, page, pageSize: 50, total: 0, items: [] };
     const resultIds = results.data.map((row) => row.id);
     const { data, count, error } = await supabaseAdmin.from("donations")
-      .select("id, daily_result_id, charity_partner_id, donation_date, quantity, status, notes, confirmed_by, charity_partners(name)",
+      .select("id, daily_result_id, charity_partner_id, donation_date, created_at, quantity, status, notes, confirmed_by, charity_partners(name)",
         { count: "exact" })
       .in("daily_result_id", resultIds)
       .order("created_at", { ascending: false })
@@ -190,7 +204,7 @@ export class LeftoverRepo {
         breadCategoryId: categoryByResult.get(row.daily_result_id),
         charityPartnerId: row.charity_partner_id,
         charityPartnerName: (row.charity_partners as unknown as { name: string } | null)?.name ?? null,
-        donationDate: row.donation_date,
+        donationDate: row.donation_date, createdAt: row.created_at,
         quantity: int(row.quantity, "donation quantity"),
         status: row.status, notes: row.notes,
         dataOrigin: "SIMULATION_GENERATED",

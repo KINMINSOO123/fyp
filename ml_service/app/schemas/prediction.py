@@ -120,16 +120,18 @@ class PreviewStepDto(StrictDto):
 
 class PreviewInput(StrictDto):
     category: PredictionCategoryInput
-    steps: list[PreviewStepDto] = Field(min_length=7, max_length=7)
+    steps: list[PreviewStepDto] = Field(min_length=7, max_length=30)
 
     @model_validator(mode="after")
     def check_steps(self) -> "PreviewInput":
         from datetime import timedelta
+        if len(self.steps) not in (7, 30):
+            raise ValueError("Preview requires 7 or 30 steps.")
         if self.steps[0].factors != self.category.factors:
             raise ValueError("The first preview step must use the request context.")
         for index, step in enumerate(self.steps):
             if step.target_date != self.category.target_date + timedelta(days=index):
-                raise ValueError("Preview steps must be seven consecutive dates.")
+                raise ValueError("Preview steps must follow consecutive dates.")
         return self
 
 

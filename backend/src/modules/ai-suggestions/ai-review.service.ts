@@ -1,5 +1,6 @@
 import { AppError } from "../../shared/AppError.js";
 import type { AiReviewRepo } from "./ai-review.repo.js";
+import { validateCategoryPhoto } from "../inventory/category-photo.js";
 
 type Repo = Pick<AiReviewRepo, "catalogue" | "create">;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -36,7 +37,12 @@ export class AiReviewService {
   }
   async catalogue() { return (await this.repo()).catalogue(); }
   async create(actorUserId: string, body: unknown) {
-    const raw = object(body, ["requestId", "category", "recipe"]);
+    const hasPhoto = body !== null && typeof body === "object" &&
+      Object.hasOwn(body, "photoJpeg");
+    const raw = object(body, hasPhoto
+      ? ["requestId", "category", "recipe", "photoJpeg"]
+      : ["requestId", "category", "recipe"]);
+    const photo = hasPhoto ? validateCategoryPhoto(raw.photoJpeg) : undefined;
     if (typeof raw.requestId !== "string" || !uuid.test(raw.requestId))
       throw new AppError(400, "VALIDATION_ERROR", "A valid request ID is required.");
     const category = object(raw.category,
@@ -77,13 +83,17 @@ export class AiReviewService {
         reorderThresholdGrams: grams(ingredient.reorderThresholdGrams),
       }, gramsPerUnit: amount };
     });
-    return (await this.repo()).create(actorUserId, raw.requestId, {
+    const payload = {
       category: { name: name(category.name),
         description: category.description === null ? null :
           category.description.trim() || null,
         displayOrder: category.displayOrder as number,
         shelfLifeHours: category.shelfLifeHours as number,
         sellingPrice: money(category.sellingPrice) }, recipe,
-    });
+    };
+    const repo = await this.repo();
+    return photo === undefined
+      ? repo.create(actorUserId, raw.requestId, payload)
+      : repo.create(actorUserId, raw.requestId, payload, photo);
   }
 }

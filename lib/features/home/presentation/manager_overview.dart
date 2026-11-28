@@ -1,15 +1,15 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../../core/network/api_client.dart';
 import '../../../core/network/api_exception.dart';
+import '../../../core/theme/bakery_theme.dart';
 import '../../../core/theme/bakery_widgets.dart';
-import '../../inventory/data/inventory_admin_service.dart';
-import '../../inventory/domain/expiring_batches.dart';
 import '../../inventory/data/recommendation_service.dart';
 import '../../inventory/domain/recommendation_plan.dart';
-import '../../notifications/data/notification_service.dart';
-import '../../notifications/domain/notification_models.dart';
 import '../../pos_simulation/data/pos_simulation_service.dart';
 import '../../pos_simulation/domain/simulation_result.dart';
 import '../../prediction/data/prediction_service.dart';
@@ -27,27 +27,28 @@ class ManagerOverview extends StatefulWidget {
     required this.openTodayAction,
     required this.onDateRollover,
     required this.refreshToken,
+    this.apiClient,
     super.key,
   });
   final String today;
   final void Function(String destination) open;
   final void Function(String targetDate) openPredictionForDate;
   final Future<void> Function(String destination, String? categoryName)
-      openTodayAction;
+  openTodayAction;
   final Future<void> Function() onDateRollover;
   final int refreshToken;
+  final ApiClient? apiClient;
 
   @override
   State<ManagerOverview> createState() => _ManagerOverviewState();
 }
 
 class _ManagerOverviewState extends State<ManagerOverview> {
-  final _predictions = PredictionService();
-  final _plans = RecommendationService();
-  final _inventory = InventoryAdminService();
-  final _pos = PosSimulationService();
-  final _reports = ReportService();
-  final _notifications = NotificationService();
+  late final _api = widget.apiClient ?? ApiClient();
+  late final _predictions = PredictionService(apiClient: _api);
+  late final _plans = RecommendationService(apiClient: _api);
+  late final _pos = PosSimulationService(apiClient: _api);
+  late final _reports = ReportService(apiClient: _api);
   List<DailyPrediction>? _tomorrowPredictions;
   RecommendationPlan? _tomorrowPlan;
   RecommendationPlan? _todayPlan;
@@ -56,13 +57,15 @@ class _ManagerOverviewState extends State<ManagerOverview> {
   SimulationResult? _todayResult;
   int? _lowStock;
   int? _expiringBatches;
-  List<BakeryNotification>? _alerts;
   List<ManagerChartPoint>? _history;
   TodayTaskSet? _todayTasks;
   final _errors = <String>{};
   bool _loading = true;
   bool _historyLoading = true;
   int _loadSequence = 0;
+  Future<void>? _inFlight;
+  String? _loadingDate;
+  var _pending = <String>{};
   Timer? _rolloverTimer;
 
   String get _tomorrow => DateTime.parse(
@@ -80,37 +83,57 @@ class _ManagerOverviewState extends State<ManagerOverview> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.today != widget.today ||
         oldWidget.refreshToken != widget.refreshToken) {
-      _load();
+      _load(afterChange: oldWidget.today == widget.today);
     }
   }
 
   @override
   void dispose() {
     _rolloverTimer?.cancel();
-    _predictions.close();
-    _plans.close();
-    _inventory.close();
-    _pos.close();
-    _reports.close();
-    _notifications.close();
+    if (widget.apiClient == null) _api.close();
     super.dispose();
   }
 
   Future<T?> _try<T>(String key, Future<T> Function() request) async {
     final sequence = _loadSequence;
     try {
-      return await request();
-    } on ApiException catch (error) {
-      if (error.statusCode != 404 && sequence == _loadSequence) {
-        _errors.add(key);
-      }
+      return await _timed(key, request);
     } catch (_) {
       if (sequence == _loadSequence) _errors.add(key);
     }
     return null;
   }
 
+  Future<T> _timed<T>(String label, Future<T> Function() request) async {
+    final watch = Stopwatch()..start();
+    var outcome = 'ok';
+    try {
+      return await request();
+    } catch (error) {
+      outcome = error is ApiException ? 'HTTP ${error.statusCode}' : 'failed';
+      rethrow;
+    } finally {
+      if (!kReleaseMode) {
+        developer.log(
+          '$label: ${watch.elapsedMilliseconds} ms ($outcome)',
+          name: 'bakery.manager_home',
+        );
+      }
+    }
+  }
+
+  bool _current(int sequence) => mounted && sequence == _loadSequence;
+
+  void _publish(int sequence, String key, VoidCallback update) {
+    if (!_current(sequence)) return;
+    setState(() {
+      _pending.remove(key);
+      update();
+    });
+  }
+
   Future<void> _loadTodayPlan(String date, int sequence) async {
+    if (_todayPlanLoading) return;
     setState(() {
       _todayPlanLoading = true;
       _todayPlanFailed = false;
@@ -118,9 +141,12 @@ class _ManagerOverviewState extends State<ManagerOverview> {
     RecommendationPlan? plan;
     var failed = false;
     try {
-      final predictions = await _predictions.getByDate(date);
-      if (predictions.isNotEmpty) {
-        final loaded = await _plans.getPlan(date);
+      final predictions = await _timed(
+        'today prediction',
+        () => _predictions.getByDate(date),
+      );
+      if (predictions.isNotEmpty && _current(sequence)) {
+        final loaded = await _timed('today plan', () => _plans.getPlan(date));
         if (loaded.targetDate != date) {
           throw const FormatException('Unexpected production plan date.');
         }
@@ -137,7 +163,29 @@ class _ManagerOverviewState extends State<ManagerOverview> {
     });
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool afterChange = false}) async {
+    final date = widget.today;
+    final existing = _inFlight;
+    if (existing != null && _loadingDate == date) {
+      await existing;
+      if (!afterChange ||
+          !mounted ||
+          widget.today != date ||
+          _inFlight != null) {
+        return;
+      }
+    }
+    _loadingDate = date;
+    final run = _loadSummaries();
+    _inFlight = run;
+    try {
+      await run;
+    } finally {
+      if (identical(_inFlight, run)) _inFlight = null;
+    }
+  }
+
+  Future<void> _loadSummaries() async {
     final sequence = ++_loadSequence;
     _rolloverTimer?.cancel();
     setState(() {
@@ -152,203 +200,255 @@ class _ManagerOverviewState extends State<ManagerOverview> {
       _todayResult = null;
       _lowStock = null;
       _expiringBatches = null;
-      _alerts = null;
       _history = null;
       _todayTasks = null;
+      _pending = {'predictions', 'plan', 'stock', 'POS', 'today actions'};
     });
     final tomorrow = _tomorrow;
     final today = widget.today;
-    final start = DateTime.parse(
-      today,
-    ).subtract(const Duration(days: 365)).toIso8601String().substring(0, 10);
-    final predictions = await _try(
-      'predictions',
-      () => _predictions.getByDate(tomorrow),
-    );
-    final plan = predictions?.isNotEmpty == true
-        ? await _try('plan', () => _plans.getPlan(tomorrow))
-        : null;
-    final ingredients = await _try('stock', _inventory.ingredients);
-    final categories = await _try('history categories', _inventory.categories);
-    final batches = <Map<String, dynamic>>[];
-    bool batchesLoaded = true;
-    try {
-      for (var page = 1; ; page++) {
-        final rows = await _inventory.batches(page);
-        batches.addAll(rows);
-        if (rows.length < 50) break;
-      }
-    } catch (_) {
-      if (sequence == _loadSequence) _errors.add('expiring batches');
-      batchesLoaded = false;
+    Future<void> planning() async {
+      final predictions = await _try(
+        'predictions',
+        () => _predictions.getByDate(tomorrow),
+      );
+      _publish(
+        sequence,
+        'predictions',
+        () => _tomorrowPredictions = predictions,
+      );
+      if (!_current(sequence)) return;
+      final plan = predictions?.isNotEmpty == true
+          ? await _try('plan', () => _plans.getPlan(tomorrow))
+          : null;
+      _publish(sequence, 'plan', () => _tomorrowPlan = plan);
     }
-    final response = await _try('POS', () => _pos.getResult(today));
-    final result = response?.isCompleteFor(today) == true ? response : null;
-    final todayTasks = await _try('today actions', _reports.getTodayActions);
-    if (!mounted || sequence != _loadSequence) return;
-    if (result == null) await _loadTodayPlan(today, sequence);
-    final alerts = await _try(
-      'alerts',
-      () => _notifications.list(unreadOnly: true),
-    );
-    if (!mounted || sequence != _loadSequence) return;
-    if (todayTasks?.nextBoundaryAt != null) {
-      _rolloverTimer?.cancel();
-      final wait = todayTasks!.nextBoundaryAt!
-          .difference(DateTime.now().toUtc()) + const Duration(seconds: 2);
-      _rolloverTimer = Timer(wait.isNegative ? Duration.zero : wait,
-        widget.onDateRollover);
+
+    Future<void> stock() async {
+      final counts = await _try('stock', () async {
+        final data = (await _api.getJson(
+          '/api/reports/home-stock?date=$today',
+        ))['data'];
+        if (data is! Map<String, dynamic> ||
+            data['lowStock'] is! int ||
+            data['expiringBatches'] is! int) {
+          throw const FormatException('Invalid stock summary.');
+        }
+        return (
+          lowStock: data['lowStock'] as int,
+          expiring: data['expiringBatches'] as int,
+        );
+      });
+      _publish(sequence, 'stock', () {
+        _lowStock = counts?.lowStock;
+        _expiringBatches = counts?.expiring;
+      });
     }
-    setState(() {
-      _tomorrowPredictions = predictions;
-      _tomorrowPlan = plan;
-      _todayResult = result;
-      _todayTasks = todayTasks?.date == today ? todayTasks : null;
-      if (todayTasks != null && todayTasks.date != today) {
-        _errors.add('bakery date changed');
+
+    Future<void> pos() async {
+      final response = await _try('POS', () => _pos.getResult(today));
+      final result = response?.isCompleteFor(today) == true ? response : null;
+      _publish(sequence, 'POS', () => _todayResult = result);
+      if (_current(sequence) && result == null && !_errors.contains('POS')) {
+        await _loadTodayPlan(today, sequence);
       }
-      _lowStock = ingredients?.where((row) {
-        final quantity = row['snapshotQuantityGrams'];
-        final threshold = row['reorderThresholdGrams'];
-        return row['isActive'] == true &&
-            quantity is num &&
-            threshold is num &&
-            quantity < threshold;
-      }).length;
-      if (batchesLoaded && ingredients != null) {
-        final active = {for (final row in ingredients)
-          row['id']: row['isActive'] == true};
-        _expiringBatches = batches.where((batch) =>
-          expiryDaysRemaining(batch, today,
-            active[batch['ingredientId']] == true) != null).length;
-      }
-      _alerts = alerts?.items.toList()
-        ?..sort((a, b) {
-          const rank = {'CRITICAL': 0, 'WARNING': 1, 'INFO': 2};
-          final severity = rank[a.severity]!.compareTo(rank[b.severity]!);
-          return severity != 0 ? severity : b.createdAt.compareTo(a.createdAt);
-        });
-      _loading = false;
-    });
-    if (todayTasks != null && todayTasks.date != today) {
-      unawaited(widget.onDateRollover());
     }
-    final report = await _try(
-      'history',
-      () => _reports.get({
-        'period': 'CUSTOM',
-        'fromDate': start,
-        'toDate': today,
-      }),
-    );
-    if (!mounted || sequence != _loadSequence) return;
-    setState(() {
-      _history = report == null || categories == null
-          ? null
-          : _chartDays(
-              report,
-              categories.where((row) => row['isActive'] == true).length,
-            );
-      _historyLoading = false;
-    });
+
+    Future<void> actions() async {
+      final tasks = await _try('today actions', _reports.getTodayActions);
+      if (!_current(sequence)) return;
+      _publish(sequence, 'today actions', () {
+        _todayTasks = tasks?.date == today ? tasks : null;
+        if (tasks != null && tasks.date != today) {
+          _errors.add('bakery date changed');
+        }
+      });
+      if (tasks != null && tasks.date != today) {
+        unawaited(widget.onDateRollover());
+      } else if (tasks?.nextBoundaryAt != null) {
+        final wait =
+            tasks!.nextBoundaryAt!.difference(DateTime.now().toUtc()) +
+            const Duration(seconds: 2);
+        _rolloverTimer = Timer(
+          wait.isNegative ? Duration.zero : wait,
+          widget.onDateRollover,
+        );
+      }
+    }
+
+    Future<void> history() async {
+      final points = await _try('history', () async {
+        final data = (await _api.getJson(
+          '/api/reports/home-history?date=$today',
+        ))['data'];
+        if (data is! List || data.length > 12) {
+          throw const FormatException('Invalid chart history.');
+        }
+        return [
+          for (final row in data)
+            ManagerChartPoint(
+              row['date'] as String,
+              row['predicted'] as num,
+              row['sold'] as num,
+            ),
+        ];
+      });
+      _publish(sequence, 'history', () {
+        _history = points;
+        _historyLoading = false;
+      });
+    }
+
+    final historyRequest = history();
+    await Future.wait([planning(), stock(), pos(), actions()]);
+    if (_current(sequence)) setState(() => _loading = false);
+    await historyRequest;
   }
 
-  List<ManagerChartPoint> _chartDays(BakeryReport report, int categoryCount) {
-    final byDate = <String, List<ReportRow>>{};
-    for (final row in report.rows) {
-      if (row.forecastHorizon != 'NEXT_DAY') continue;
-      (byDate[row.date] ??= []).add(row);
-    }
-    final dates =
-        byDate.keys
-            .where(
-              (date) =>
-                  categoryCount > 0 && byDate[date]!.length == categoryCount,
-            )
-            .toList()
-          ..sort();
-    return dates.reversed
-        .take(12)
-        .map((date) {
-          final rows = byDate[date]!;
-          return ManagerChartPoint(
-            date,
-            rows.fold<num>(0, (sum, row) => sum + row.predictedUnitsSold),
-            rows.fold<num>(0, (sum, row) => sum + row.unitsSold),
-          );
-        })
-        .toList()
-        .reversed
-        .toList();
-  }
-
-  Widget _summary(
-    String title,
-    String value,
-    String detail,
-    IconData icon,
-    String destination, {
-    VoidCallback? onTap,
+  Widget _planningCard({
+    required String demand,
+    required String production,
+    required bool hasPrediction,
+    required bool canOpenPrediction,
+    String? progress,
   }) => Card(
-    child: InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap ?? () => widget.open(destination),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              height: MediaQuery.textScalerOf(context).scale(44),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    color: BakeryColors.primary,
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            "Tomorrow's planning",
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(color: Colors.white),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            _shortDate(_tomorrow),
+            style: const TextStyle(color: Colors.white),
+          ),
+          const SizedBox(height: 14),
+          LayoutBuilder(
+            builder: (context, box) {
+              final metrics = [
+                _planningMetric('Predicted demand', demand),
+                _planningMetric(
+                  'Confirmed production',
+                  production,
+                  detail: progress,
+                ),
+              ];
+              if (box.maxWidth < 255 ||
+                  MediaQuery.textScalerOf(context).scale(1) > 1.35) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    metrics.first,
+                    const SizedBox(height: 10),
+                    metrics.last,
+                  ],
+                );
+              }
+              return Table(
+                columnWidths: const {1: FixedColumnWidth(12)},
+                defaultVerticalAlignment: TableCellVerticalAlignment.top,
                 children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 2,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
+                  const TableRow(
+                    children: [
+                      Text(
+                        'Predicted demand',
+                        style: TextStyle(color: Colors.white),
+                      ),
+                      SizedBox(),
+                      Text(
+                        'Confirmed production',
+                        style: TextStyle(color: Colors.white),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 3),
-                  Icon(
-                    icon,
-                    size: 19,
-                    color: Theme.of(context).colorScheme.primary,
+                  TableRow(
+                    children: [
+                      _planningMetric(null, demand),
+                      const SizedBox(),
+                      _planningMetric(null, production, detail: progress),
+                    ],
                   ),
                 ],
-              ),
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: BakeryColors.accent,
+              foregroundColor: BakeryColors.text,
             ),
-            Text(value, style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 4),
-            Text(detail, style: Theme.of(context).textTheme.bodySmall),
-          ],
-        ),
+            onPressed: hasPrediction
+                ? () => widget.openTodayAction('plan', null)
+                : canOpenPrediction
+                ? () => widget.openPredictionForDate(_tomorrow)
+                : null,
+            child: Text(hasPrediction ? 'Review plan' : 'Generate prediction'),
+          ),
+        ],
       ),
     ),
   );
 
-  Widget _pair(Widget first, Widget second) => LayoutBuilder(
-    builder: (context, box) {
-      final scale = MediaQuery.textScalerOf(context).scale(1);
-      if (box.maxWidth < 310 || scale > 1.35) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [first, second],
-        );
-      }
-      return IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _planningMetric(String? label, String value, {String? detail}) {
+    final theme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (label != null)
+          Text(label, style: theme.bodyMedium?.copyWith(color: Colors.white)),
+        const SizedBox(height: 3),
+        Text(
+          value,
+          style: theme.titleLarge?.copyWith(
+            color: Colors.white,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        if (detail != null)
+          Text(detail, style: theme.bodySmall?.copyWith(color: Colors.white)),
+      ],
+    );
+  }
+
+  Widget _stockPriority({
+    required IconData icon,
+    required int? count,
+    required String description,
+    required String destination,
+  }) => Card(
+    child: ListTile(
+      dense: true,
+      leading: Icon(
+        icon,
+        color: count != null && count > 0
+            ? BakeryColors.warning
+            : BakeryColors.primary,
+      ),
+      title: Text.rich(
+        TextSpan(
           children: [
-            Expanded(child: first),
-            const SizedBox(width: 8),
-            Expanded(child: second),
+            if (count != null)
+              TextSpan(
+                text: '$count ',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            TextSpan(text: description),
           ],
         ),
-      );
-    },
+      ),
+      subtitle: count == null
+          ? Text(_pending.contains('stock') ? 'Loading' : 'Unavailable')
+          : null,
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => widget.open(destination),
+    ),
   );
 
   String _shortDate(String iso) {
@@ -370,111 +470,217 @@ class _ManagerOverviewState extends State<ManagerOverview> {
     return '${date.day} ${months[date.month - 1]} ${date.year}';
   }
 
-  Widget _quickAction(
-    IconData icon,
-    String title,
-    String status,
-    String destination,
-  ) => Card(
-    child: InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: () => widget.open(destination),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: Theme.of(context).colorScheme.primary),
-            const SizedBox(height: 8),
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 4),
-            Text(status, style: Theme.of(context).textTheme.bodySmall),
-          ],
-        ),
-      ),
-    ),
-  );
-
   List<SuggestedAction> get _actionableTasks => visibleTodayTasks(
     _todayTasks,
     predictionsLoaded: _tomorrowPredictions != null,
     hasPredictions: _tomorrowPredictions?.isNotEmpty == true,
     tomorrowPlan: _tomorrowPlan,
-    planLookupFailed: _errors.contains('plan'),
+    planLookupFailed: _errors.contains('plan') || _pending.contains('plan'),
   );
 
-  String _taskDestination(SuggestedAction task) =>
-      task.kind == 'ALLOCATION' ? 'leftovers' :
-      _tomorrowPredictions?.isEmpty == true ? 'prediction' : 'plan';
+  String? _taskDestination(SuggestedAction task) => switch (task.kind) {
+    'ALLOCATION' => 'leftovers',
+    'PRODUCTION' =>
+      _tomorrowPredictions?.isEmpty == true ? 'prediction' : 'plan',
+    'LOW_STOCK' => 'inventory',
+    _ => null,
+  };
 
-  Future<void> _openTask(SuggestedAction task) async {
-    if (_todayTasks?.date != widget.today) {
-      await _load();
-      return;
+  String _groupSummary(List<SuggestedAction> tasks) {
+    final count = tasks.length;
+    switch (tasks.first.kind) {
+      case 'ALLOCATION':
+        if (tasks.every((task) => task.affectedUnits != null)) {
+          final units = tasks.fold(0, (sum, task) => sum + task.affectedUnits!);
+          return '$units ${units == 1 ? 'unit' : 'units'} to allocate';
+        }
+      case 'PRODUCTION':
+        return '$count ${count == 1 ? 'category' : 'categories'} to review';
+      case 'LOW_STOCK':
+        return '$count ${count == 1 ? 'ingredient' : 'ingredients'} affected';
     }
-    await widget.openTodayAction(_taskDestination(task),
-      task.breadCategoryName);
+    return '$count ${count == 1 ? 'item' : 'items'}';
   }
 
-  Widget _taskCard(SuggestedAction task, {bool inSheet = false}) => Card(
-    color: Colors.white,
-    child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(task.kind == 'ALLOCATION'
-              ? Icons.recycling_outlined : Icons.event_note_outlined,
-            color: Theme.of(context).colorScheme.primary),
-          const SizedBox(width: 10),
-          Expanded(child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(task.title, style: Theme.of(context).textTheme.titleSmall),
-              const SizedBox(height: 3),
-              Text(task.evidence),
-              const SizedBox(height: 6),
-              TextButton(
-                onPressed: () async {
-                  if (inSheet) Navigator.of(context).pop();
-                  await _openTask(task);
-                },
-                child: Text(_taskDestination(task) == 'prediction'
-                    ? 'Start planning' : task.actionLabel),
-              ),
-            ],
-          )),
-        ],
-      ),
-    ),
-  );
+  Future<void> _showTaskGroup(List<SuggestedAction> tasks) async {
+    final date = widget.today;
+    final first = tasks.first;
+    final destination = _taskDestination(first);
+    final allocation = first.kind == 'ALLOCATION';
+    final production = first.kind == 'PRODUCTION';
+    final rows = [...tasks];
+    if (allocation) {
+      rows.sort((a, b) {
+        final byQuantity = (b.affectedUnits ?? -1).compareTo(
+          a.affectedUnits ?? -1,
+        );
+        return byQuantity != 0
+            ? byQuantity
+            : (a.breadCategoryName ?? '').compareTo(b.breadCategoryName ?? '');
+      });
+    }
+    final simulated = rows.every(
+      (task) =>
+          task.details.contains(('Source', 'Completed simulated operation')),
+    );
+    final categories = rows
+        .map((task) => task.breadCategoryName)
+        .nonNulls
+        .toSet()
+        .length;
+    final footerLabel = switch (destination) {
+      'leftovers' => 'Manage leftovers',
+      'prediction' => 'Start planning',
+      'plan' => 'Review plan',
+      'inventory' => 'View inventory',
+      _ => null,
+    };
 
-  Future<void> _showAllTasks(List<SuggestedAction> tasks) async {
-    await showModalBottomSheet<void>(
+    final open = await showModalBottomSheet<bool>(
       context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (sheetContext) => SafeArea(child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight:
-          MediaQuery.sizeOf(sheetContext).height * 0.75),
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          children: [
-            Text("Today's actions · ${_shortDate(widget.today)}",
-              style: Theme.of(sheetContext).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            for (final task in tasks) _taskCard(task, inSheet: true),
-          ],
-        ),
-      )),
+      backgroundColor: BakeryColors.background,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        return SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  children: [
+                    Text(first.title, style: theme.textTheme.titleLarge),
+                    Text(_shortDate(date)),
+                    if (simulated)
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: BakeryStatusChip('Simulated sales'),
+                      ),
+                    const SizedBox(height: 12),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.primary.withValues(
+                          alpha: 0.08,
+                        ),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _groupSummary(tasks).replaceFirst(
+                                'awaiting allocation',
+                                'to allocate',
+                              ),
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            if (allocation && categories > 0)
+                              Text(
+                                'Across $categories bread ${categories == 1 ? 'category' : 'categories'}',
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    for (final (index, task) in rows.indexed) ...[
+                      if (index > 0)
+                        const Divider(height: 1, color: BakeryColors.divider),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    task.breadCategoryName ?? task.evidence,
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  if ((!(allocation || production) ||
+                                          task.affectedUnits == null) &&
+                                      task.breadCategoryName != null)
+                                    Text(task.evidence),
+                                  for (final (label, value) in task.details)
+                                    if (label != 'Bakery date' &&
+                                        !(simulated && label == 'Source') &&
+                                        !(task.affectedUnits != null &&
+                                            ((allocation &&
+                                                    label == 'Remaining') ||
+                                                (production &&
+                                                    label == 'Lost sales'))))
+                                      Text('$label: $value'),
+                                ],
+                              ),
+                            ),
+                            if ((allocation || production) &&
+                                task.affectedUnits != null) ...[
+                              const SizedBox(width: 12),
+                              Text(
+                                production
+                                    ? '${task.affectedUnits} lost sales'
+                                    : '${task.affectedUnits} ${task.affectedUnits == 1 ? 'unit' : 'units'}',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (footerLabel != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(sheetContext).pop(true),
+                    child: Text(footerLabel),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
+    if (!mounted || open != true) return;
+    if (date == widget.today &&
+        _todayTasks?.date == date &&
+        destination != null) {
+      await widget.openTodayAction(destination, null);
+    }
+    if (mounted) await _load(afterChange: true);
   }
 
   @override
   Widget build(BuildContext context) {
     final todayTasks = _todayTasks;
-    final actionableTasks = _actionableTasks;
+    final actionableTasks = _todayTasks?.date == widget.today
+        ? _actionableTasks
+        : <SuggestedAction>[];
+    final groups = <String, List<SuggestedAction>>{};
+    for (final task in actionableTasks) {
+      if (task.kind != 'LOW_STOCK') (groups[task.kind] ??= []).add(task);
+    }
+    final productionTasks =
+        todayTasks?.actions.any((task) => task.kind == 'PRODUCTION') == true;
     final predicted = _tomorrowPredictions;
     final plan = _tomorrowPlan;
     final confirmed = plan?.entries
@@ -496,12 +702,12 @@ class _ManagerOverviewState extends State<ManagerOverview> {
         ? 'Retry POS status'
         : _todayPlanFailed
         ? 'Couldn’t load today’s plan'
-        : _todayPlanLoading || _loading
+        : _todayPlanLoading || _pending.contains('POS')
         ? 'Loading today’s plan…'
         : _todayPlan == null || _todayPlan!.entries.isEmpty
         ? 'No production plan for today'
         : _todayPlan!.entries.any((e) => e.state == PlanningState.unconfirmed)
-        ? 'Plan not confirmed'
+        ? 'Plan not confirmed · Review today’s plan'
         : 'Start POS simulation';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -518,81 +724,50 @@ class _ManagerOverviewState extends State<ManagerOverview> {
             icon: const Icon(Icons.refresh),
             label: const Text('Retry summaries'),
           ),
-        BakerySectionHeader('Tomorrow\'s Planning · ${_shortDate(_tomorrow)}'),
-        _pair(
-          _summary(
-            'Predicted units',
-            predicted == null
-                ? (_loading ? 'Loading' : 'Unavailable')
-                : predicted.isEmpty
-                ? 'Not generated'
-                : '${predicted.fold<int>(0, (sum, e) => sum + e.predictedUnitsSold)}',
-            predicted?.isEmpty == true
-                ? 'Generate prediction'
-                : 'View prediction',
-            Icons.auto_graph,
-            'prediction',
-            onTap: () => widget.openPredictionForDate(_tomorrow),
-          ),
-          _summary(
-            'Confirmed units',
-            plan == null
-                ? (_loading ||
-                          _errors.contains('plan') ||
-                          _errors.contains('predictions')
-                      ? 'Unavailable'
-                      : 'Not confirmed')
-                : confirmedCount == 0
-                ? 'Not confirmed'
-                : '$production',
-            plan == null
-                ? 'Review plan'
-                : '$confirmedCount of $totalCount confirmed',
-            Icons.fact_check_outlined,
-            'plan',
-          ),
+        _planningCard(
+          demand: predicted == null
+              ? (_pending.contains('predictions') ? 'Loading' : 'Unavailable')
+              : predicted.isEmpty
+              ? 'Not generated yet'
+              : '${predicted.fold<int>(0, (sum, e) => sum + e.predictedUnitsSold)} units',
+          production: _pending.contains('plan')
+              ? 'Loading'
+              : _errors.contains('plan') || _errors.contains('predictions')
+              ? 'Unavailable'
+              : confirmedCount == 0
+              ? 'Not confirmed'
+              : '$production units',
+          progress: totalCount > 0
+              ? '$confirmedCount of $totalCount confirmed'
+              : null,
+          hasPrediction: predicted?.isNotEmpty == true,
+          canOpenPrediction: predicted?.isEmpty == true,
         ),
-        BakerySectionHeader(
-          'Today\'s Operations · ${_shortDate(widget.today)}',
+        BakerySectionHeader("Today's priorities · ${_shortDate(widget.today)}"),
+        _stockPriority(
+          icon: Icons.inventory_2_outlined,
+          count: _lowStock,
+          description: _lowStock == 1
+              ? 'ingredient low on stock'
+              : 'ingredients low on stock',
+          destination: 'low-stock',
         ),
-        _pair(
-          _summary(
-            'Low-stock items',
-            _lowStock == null
-                ? (_loading ? 'Loading' : 'Unavailable')
-                : '$_lowStock',
-            'Current stock',
-            Icons.inventory_2_outlined,
-            'inventory',
-          ),
-          _summary(
-            'Leftovers',
-            result == null ? '—' : '$leftovers',
-            result == null
-                ? (posUnavailable
-                      ? 'Status unavailable'
-                      : 'After POS completion')
-                : 'Today\'s completed run',
-            Icons.recycling_outlined,
-            'leftovers',
-          ),
+        _stockPriority(
+          icon: Icons.event_busy_outlined,
+          count: _expiringBatches,
+          description: _expiringBatches == 1
+              ? 'batch expiring soon'
+              : 'batches expiring soon',
+          destination: 'expiring-batches',
         ),
-        Card(child: ListTile(
-          leading: const Icon(Icons.event_busy_outlined),
-          title: const Text('Ingredients expiring soon'),
-          subtitle: Text(_expiringBatches == null
-              ? (_loading ? 'Loading' : 'Unavailable')
-              : _expiringBatches == 0
-                  ? 'No batches expire today or within 3 days'
-                  : '$_expiringBatches batches · Expires today or within 3 days'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => widget.open('expiring-batches'),
-        )),
         Card(
           child: ListTile(
+            dense: true,
             leading: const Icon(Icons.point_of_sale_outlined),
             title: Text(
-              result == null
+              _pending.contains('POS')
+                  ? 'Loading POS status…'
+                  : result == null
                   ? (posUnavailable
                         ? 'POS status unavailable'
                         : 'POS not completed')
@@ -605,149 +780,85 @@ class _ManagerOverviewState extends State<ManagerOverview> {
             ),
             trailing: result == null && _todayPlanFailed && !posUnavailable
                 ? TextButton(
-                    onPressed: () => _loadTodayPlan(widget.today, _loadSequence),
+                    onPressed: () =>
+                        _loadTodayPlan(widget.today, _loadSequence),
                     child: const Text('Retry'),
                   )
                 : const Icon(Icons.chevron_right),
-            onTap: () => widget.open('pos'),
+            onTap: _pending.contains('POS') || _todayPlanLoading
+                ? null
+                : posUnavailable
+                ? _load
+                : _todayPlanFailed && result == null
+                ? null
+                : () => widget.open(
+                    result == null &&
+                            _todayPlan?.entries.any(
+                                  (e) => e.state == PlanningState.unconfirmed,
+                                ) ==
+                                true
+                        ? 'today-plan'
+                        : 'pos',
+                  ),
           ),
         ),
-        BakerySectionHeader("Today's actions · ${_shortDate(widget.today)}"),
-        if (_loading && todayTasks == null)
+        if (_pending.contains('today actions') ||
+            (productionTasks &&
+                actionableTasks.isEmpty &&
+                _pending.contains('plan')))
           const LinearProgressIndicator()
-        else if (todayTasks == null || _errors.contains('today actions') ||
+        else if (todayTasks == null ||
+            _errors.contains('today actions') ||
             _errors.contains('bakery date changed') ||
-            _errors.contains('POS') || _errors.contains('plan') ||
-            _errors.contains('predictions'))
-          Card(child: ListTile(
-            leading: const Icon(Icons.error_outline),
-            title: const Text('Actions unavailable'),
-            trailing: TextButton(onPressed: _load, child: const Text('Retry')),
-          ))
-        else if (todayTasks.status == 'NO_COMPLETED_RESULTS')
-          const Card(child: ListTile(
-            leading: Icon(Icons.hourglass_empty),
-            title: Text('Waiting for today’s completed results'),
-          ))
-        else if (todayTasks.status == 'ELIGIBILITY_UNVERIFIED')
-          const Card(child: ListTile(
-            leading: Icon(Icons.info_outline),
-            title: Text('Check today’s remaining bread'),
-            subtitle: Text('Donation eligibility is not verified.'),
-          ))
-        else if (actionableTasks.isEmpty && todayTasks.hasUnverifiedBread)
-          const Card(child: ListTile(
-            leading: Icon(Icons.info_outline),
-            title: Text('Check today\'s remaining bread'),
-            subtitle: Text('Allocation eligibility is not verified.'),
-          ))
-        else if (actionableTasks.isEmpty)
-          const Card(child: ListTile(
-            leading: Icon(Icons.check_circle_outline),
-            title: Text('You’re all caught up'),
-          ))
-        else ...[
-          for (final task in actionableTasks.take(3)) _taskCard(task),
-          if (actionableTasks.length > 3)
-            TextButton.icon(
-              onPressed: () => _showAllTasks(actionableTasks),
-              icon: const Icon(Icons.list_alt_outlined),
-              label: Text('View all ${actionableTasks.length} actions'),
-            ),
-        ],
-        const BakerySectionHeader('Alerts'),
-        if (_alerts == null && !_loading) const Text('Alerts unavailable.'),
-        if (_alerts?.isEmpty == true) const Text('No unread alerts.'),
-        for (final alert in _alerts?.take(3) ?? <BakeryNotification>[])
+            (productionTasks &&
+                actionableTasks.isEmpty &&
+                (_errors.contains('plan') || _errors.contains('predictions'))))
           Card(
             child: ListTile(
-              leading: const Icon(Icons.notifications_outlined),
-              title: Text(
-                alert.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                alert.message,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => showDialog<void>(
-                context: context,
-                builder: (dialogContext) => AlertDialog(
-                  title: Text(alert.title),
-                  content: SingleChildScrollView(child: Text(alert.message)),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(dialogContext),
-                      child: const Text('Close'),
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        Navigator.pop(dialogContext);
-                        widget.open('notifications');
-                      },
-                      child: const Text('View notifications'),
-                    ),
-                  ],
-                ),
+              leading: const Icon(Icons.error_outline),
+              title: const Text('Actions unavailable'),
+              trailing: TextButton(
+                onPressed: _load,
+                child: const Text('Retry'),
               ),
             ),
-          ),
-        TextButton(
-          onPressed: () => widget.open('notifications'),
-          child: const Text('View all alerts'),
-        ),
-        const BakerySectionHeader('Quick actions'),
-        LayoutBuilder(
-          builder: (context, box) {
-            final scale = MediaQuery.textScalerOf(context).scale(1);
-            final tiles = [
-              _quickAction(
-                Icons.auto_graph,
-                'Prediction',
-                predicted?.isEmpty == true ? 'Generate' : 'View saved',
-                'prediction',
+          )
+        else if (todayTasks.status == 'ELIGIBILITY_UNVERIFIED')
+          const Card(
+            child: ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('Check today’s remaining bread'),
+              subtitle: Text('Donation eligibility is not verified.'),
+            ),
+          )
+        else if (actionableTasks.isEmpty && todayTasks.hasUnverifiedBread)
+          const Card(
+            child: ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('Check today\'s remaining bread'),
+              subtitle: Text('Allocation eligibility is not verified.'),
+            ),
+          )
+        else if (groups.isNotEmpty) ...[
+          for (final group in groups.values)
+            Card(
+              child: ListTile(
+                dense: true,
+                leading: Icon(
+                  group.first.kind == 'ALLOCATION'
+                      ? Icons.recycling_outlined
+                      : Icons.task_alt,
+                ),
+                title: Text(group.first.title),
+                subtitle: Text(
+                  _groupSummary(group),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _showTaskGroup(group),
               ),
-              _quickAction(
-                Icons.event_note,
-                'Production plan',
-                plan == null
-                    ? 'Review'
-                    : '$confirmedCount of $totalCount confirmed',
-                'plan',
-              ),
-              _quickAction(
-                Icons.play_circle_outline,
-                'POS',
-                result != null
-                    ? 'View completed'
-                    : posUnavailable
-                    ? 'Status unavailable'
-                    : 'Start',
-                'pos',
-              ),
-            ];
-            if (box.maxWidth < 310 || scale > 1.3) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: tiles,
-              );
-            }
-            return IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var index = 0; index < tiles.length; index++) ...[
-                    if (index > 0) const SizedBox(width: 8),
-                    Expanded(child: tiles[index]),
-                  ],
-                ],
-              ),
-            );
-          },
-        ),
+            ),
+        ],
         const BakerySectionHeader('Predicted vs sold · last 12 dates'),
         if (_historyLoading) const LinearProgressIndicator(),
         if (_history == null && !_historyLoading)

@@ -84,13 +84,13 @@ class BakeryActionCard extends StatelessWidget {
   const BakeryActionCard({
     required this.icon,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     required this.onTap,
     super.key,
   });
   final IconData icon;
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final VoidCallback onTap;
 
   @override
@@ -110,12 +110,15 @@ class BakeryActionCard extends StatelessWidget {
             ),
             child: Icon(icon, color: BakeryColors.primary, size: 22),
           ),
-          title: Text(title),
-          subtitle: Text(
-            subtitle,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+          title: Text(
+            title,
+            style: subtitle == null
+                ? const TextStyle(fontWeight: FontWeight.w600)
+                : null,
           ),
+          subtitle: subtitle == null
+              ? null
+              : Text(subtitle!, maxLines: 2, overflow: TextOverflow.ellipsis),
           trailing: const Icon(
             Icons.chevron_right,
             color: BakeryColors.primaryLight,

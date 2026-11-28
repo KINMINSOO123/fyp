@@ -7,8 +7,8 @@ import '../domain/leftover_models.dart';
 abstract interface class LeftoverGateway {
   Future<LeftoverDay> list({String? date});
   Future<List<CharityPartner>> activeCharities();
-  Future<List<DonationRow>> donations(String date);
-  Future<List<WasteRow>> waste(String date);
+  Future<List<DonationRow>> donations(String date, {int page = 1});
+  Future<List<WasteRow>> waste(String date, {int page = 1});
   Future<void> donate(
     String resultId,
     int quantity,
@@ -86,33 +86,29 @@ class LeftoverService implements LeftoverGateway {
   }
 
   @override
-  Future<List<DonationRow>> donations(String date) async {
-    final result = <DonationRow>[];
-    for (var page = 1; ; page++) {
-      final uri = Uri(
-        path: '/api/donations',
-        queryParameters: {'date': date, 'page': '$page'},
-      );
-      final data = _data(await _apiClient.getJson(uri.toString()));
-      if (data is! Map<String, dynamic> || data['items'] is! List) {
-        throw const FormatException('Invalid donation list.');
-      }
-      final rows = data['items'] as List;
-      if (rows.any((item) => item is! Map<String, dynamic>)) {
-        throw const FormatException('Invalid donation record.');
-      }
-      result.addAll(
-        rows.map((item) => DonationRow.fromJson(item as Map<String, dynamic>)),
-      );
-      if (rows.length < 50) return result;
+  Future<List<DonationRow>> donations(String date, {int page = 1}) async {
+    final uri = Uri(
+      path: '/api/donations',
+      queryParameters: {'date': date, 'page': '$page'},
+    );
+    final data = _data(await _apiClient.getJson(uri.toString()));
+    if (data is! Map<String, dynamic> || data['items'] is! List) {
+      throw const FormatException('Invalid donation list.');
     }
+    final rows = data['items'] as List;
+    if (rows.any((item) => item is! Map<String, dynamic>)) {
+      throw const FormatException('Invalid donation record.');
+    }
+    return rows
+        .map((item) => DonationRow.fromJson(item as Map<String, dynamic>))
+        .toList();
   }
 
   @override
-  Future<List<WasteRow>> waste(String date) async {
+  Future<List<WasteRow>> waste(String date, {int page = 1}) async {
     final uri = Uri(
       path: '/api/waste-records',
-      queryParameters: {'date': date},
+      queryParameters: {'date': date, 'page': '$page'},
     );
     final data = _data(await _apiClient.getJson(uri.toString()));
     if (data is! List || data.any((item) => item is! Map<String, dynamic>)) {

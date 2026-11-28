@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fyp/features/home/presentation/role_navigation_controller.dart';
@@ -16,6 +18,26 @@ class _ReportGateway implements ReportGateway {
   final accuracyCalls = <Map<String, String>>[];
   final accuracyHistoryCalls = <String?>[];
   final dailyRecordCalls = <(ReportFilters, int)>[];
+  final evidenceCalls = <(ReportFilters, String)>[];
+  Completer<List<DisposalEvidenceRecord>>? pendingEvidence;
+
+  @override
+  Future<List<DisposalEvidenceRecord>> getDisposalEvidence(
+    ReportFilters filters,
+    String reason,
+  ) async {
+    evidenceCalls.add((filters, reason));
+    final pending = pendingEvidence;
+    if (pending != null) return pending.future;
+    return [
+      DisposalEvidenceRecord(
+        categoryName: 'Red Bean Bun',
+        resultDate: '2026-11-17',
+        disposalDate: '2026-11-18',
+        quantity: reason == 'DAMAGED' ? 3 : 1,
+      ),
+    ];
+  }
 
   @override
   Future<AccuracyComparison> getAccuracy(Map<String, String> filters) async {
@@ -111,6 +133,7 @@ class _ReportGateway implements ReportGateway {
       'generatedAt': '2026-11-17T10:00:00Z',
       'disposalByReason': [
         {'reasonCode': 'DAMAGED', 'label': 'Damaged', 'quantity': 1},
+        {'reasonCode': 'EXPIRED', 'label': 'Expired', 'quantity': 1},
       ],
       'suggestedActions': {
         'status': 'MATCHES',
@@ -381,12 +404,6 @@ void main() {
     await selectType('Waste Report');
     expect(find.text('Waste Trend'), findsOneWidget);
     await showSection('Disposal by reason');
-    await showSection('View evidence');
-    await tester.tap(find.text('View evidence'));
-    await tester.pumpAndSettle();
-    expect(find.text('Damaged disposal evidence'), findsOneWidget);
-    await tester.tap(find.text('Close'));
-    await tester.pumpAndSettle();
     position.jumpTo(position.maxScrollExtent);
     await tester.pumpAndSettle();
     expect(find.text('Waste Comparison'), findsOneWidget);
@@ -448,6 +465,60 @@ void main() {
     await checkWastePeriod('Day', '2026-11-16', '2026-11-16');
     await checkWastePeriod('Week', '2026-11-09', '2026-11-10');
     await checkWastePeriod('Month', '2026-10-01', '2026-10-17');
+
+    for (final (reason, label, index) in [
+      ('DAMAGED', 'Damaged', 0),
+      ('EXPIRED', 'Expired', 1),
+    ]) {
+      final button = find.text('View evidence').at(index);
+      await tester.scrollUntilVisible(button, -90, scrollable: scrollable);
+      await tester.pumpAndSettle();
+      final offset = position.pixels;
+      if (reason == 'EXPIRED') {
+        gateway.pendingEvidence = Completer<List<DisposalEvidenceRecord>>();
+      }
+      await tester.tap(button);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final heading = find.text('$label disposal evidence');
+      expect(heading, findsOneWidget);
+      expect(
+        tester.getBottomRight(heading).dy,
+        lessThan(tester.getTopLeft(find.byType(NavigationBar)).dy),
+      );
+      final (filters, requestedReason) = gateway.evidenceCalls.last;
+      expect(requestedReason, reason);
+      expect(filters.fromDate, '2026-11-01');
+      expect(filters.toDate, '2026-11-30');
+      expect(filters.breadCategoryId, 'category-2');
+      if (reason == 'EXPIRED') {
+        expect(find.text('Loading disposal evidence…'), findsOneWidget);
+        gateway.pendingEvidence!.completeError(StateError('Unavailable'));
+        gateway.pendingEvidence = null;
+        await tester.pumpAndSettle();
+        expect(find.text('Couldn’t load disposal evidence.'), findsOneWidget);
+        await tester.tap(find.text('Retry'));
+      }
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining(
+          reason == 'DAMAGED' ? '3 units discarded' : '1 unit discarded',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Disposed: 18 Nov 2026'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(position.pixels, offset);
+    }
+    final expiredEvidence = find.text('View evidence').last;
+    gateway.pendingEvidence = Completer<List<DisposalEvidenceRecord>>()..complete([]);
+    await tester.tap(expiredEvidence);
+    await tester.pumpAndSettle();
+    expect(find.text('No matching disposal records.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    gateway.pendingEvidence = null;
 
     final requestCount = gateway.calls.length;
     await selectType('Operational Report');

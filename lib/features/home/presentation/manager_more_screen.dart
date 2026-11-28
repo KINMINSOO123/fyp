@@ -4,6 +4,7 @@ import '../../auth/application/session_controller.dart';
 import '../../inventory/presentation/inventory_admin_screen.dart';
 import '../../inventory/presentation/stock_expiry_screen.dart';
 import '../../inventory/presentation/manager_restock_screen.dart';
+import '../../inventory/presentation/restock_admin_screen.dart';
 import '../../leftovers/presentation/leftover_management_screen.dart';
 import '../../notifications/presentation/notifications_screen.dart';
 import '../../profile/domain/user_profile.dart';
@@ -14,13 +15,23 @@ class ManagerMoreScreen extends StatelessWidget {
   const ManagerMoreScreen({
     required this.userId,
     required this.sessionController,
+    this.onSummaryChanged,
     super.key,
   });
 
   final String userId;
   final SessionController sessionController;
+  final VoidCallback? onSummaryChanged;
 
   void _open(BuildContext context, Widget screen) {
+    // Mark before pushing so a bottom-tab jump that pops both routes still
+    // refreshes Home once after a potentially mutating screen.
+    if (screen is LeftoverManagementScreen ||
+        screen is InventoryAdminScreen ||
+        screen is ManagerRestockScreen ||
+        screen is NotificationsScreen) {
+      onSummaryChanged?.call();
+    }
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));
   }
 
@@ -66,7 +77,7 @@ class ManagerMoreScreen extends StatelessWidget {
               children: [
                 ListTile(
                   leading: const Icon(Icons.inventory_2_outlined),
-                  title: const Text('Inventory and Batches'),
+                  title: const Text('Inventory'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _open(
                     context,
@@ -87,6 +98,16 @@ class ManagerMoreScreen extends StatelessWidget {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _open(context, const ManagerRestockScreen()),
                 ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.assignment_outlined),
+                  title: const Text('Restock requests'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _open(
+                    context,
+                    const RestockAdminScreen(role: UserRole.bakeryManager),
+                  ),
+                ),
               ],
             ),
           ),
@@ -99,8 +120,10 @@ class ManagerMoreScreen extends StatelessWidget {
                   leading: const Icon(Icons.notifications_outlined),
                   title: const Text('Notifications'),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () =>
-                      _open(context, NotificationsScreen(userId: userId)),
+                  onTap: () => _open(
+                    context,
+                    NotificationsScreen(userId: userId, manager: true),
+                  ),
                 ),
                 const Divider(height: 1),
                 ListTile(

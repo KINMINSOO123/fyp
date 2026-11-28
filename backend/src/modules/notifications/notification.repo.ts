@@ -34,7 +34,7 @@ export class NotificationRepo {
     visibleTypes: NotificationType[]) {
     if (!visibleTypes.length) return { page, pageSize: 50, total: 0, items: [] };
     let query = supabaseAdmin.from("notifications")
-      .select("id,notification_type,severity,title,message,related_entity_type,related_entity_id,is_read,read_at,created_at",
+      .select("id,notification_type,severity,title,message,related_entity_type,related_entity_id,event_key,is_read,read_at,created_at",
         { count: "exact" })
       .eq("recipient_user_id", userId)
       .in("notification_type", visibleTypes);
@@ -50,8 +50,35 @@ export class NotificationRepo {
       severity: row.severity, title: row.title, message: row.message,
       relatedEntityType: row.related_entity_type,
       relatedEntityId: row.related_entity_id,
+      eventKey: row.event_key,
       isRead: row.is_read, readAt: row.read_at, createdAt: row.created_at,
     }));
+    const donationIds = items.flatMap((item) =>
+      item.relatedEntityType === "donations" && item.relatedEntityId
+        ? [item.relatedEntityId] : []);
+    if (donationIds.length) {
+      const { data: donations, error: donationError } = await supabaseAdmin
+        .from("donations")
+        .select("id,quantity,charity_partners(name),daily_results(result_date,bread_categories(name))")
+        .in("id", donationIds);
+      if (donationError) throw new AppError(503,
+        "NOTIFICATION_DATA_UNAVAILABLE", "Unable to load donation details.");
+      const byId = new Map(donations.map((row) => [row.id, row]));
+      for (const item of items) {
+        const row = byId.get(item.relatedEntityId ?? "");
+        if (!row) continue;
+        const result = row.daily_results as unknown as {
+          result_date: string; bread_categories: { name: string } | null;
+        } | null;
+        const charity = row.charity_partners as unknown as { name: string } | null;
+        item.donation = {
+          date: result?.result_date ?? null,
+          breadName: result?.bread_categories?.name ?? null,
+          charity: charity?.name ?? null,
+          quantity: row.quantity,
+        };
+      }
+    }
     return { page, pageSize: 50, total: count, items };
   }
 
@@ -80,7 +107,21 @@ export class NotificationRepo {
       readAt: data.read_at, createdAt: data.created_at };
   }
 
-  async registerToken(userId: string, token: string, deviceInfo: string | null) {
+  async registerToken(userId: string, token: string, deviceInfo: string | null,
+    previousId?: string) {
+    if (previousId) {
+      const { data, error } = await supabaseAdmin.rpc("rotate_fcm_token", {
+        p_user_id: userId, p_previous_id: previousId, p_token: token, p_device_info: deviceInfo,
+      });
+      if (error?.code === "42501") throw new AppError(403, "FORBIDDEN", "An active account is required.");
+      if (error?.code === "P0002") throw new AppError(404, "FCM_TOKEN_NOT_FOUND",
+        "Device registration not found for this user.");
+      if (error?.code === "23505") throw new AppError(409, "FCM_TOKEN_OWNED_BY_OTHER_USER",
+        "This device token is registered to another user.");
+      if (error || typeof data !== "string") throw new AppError(503,
+        "NOTIFICATION_DATA_UNAVAILABLE", "Unable to update device token.");
+      return { id: data };
+    }
     const existing = await supabaseAdmin.from("fcm_tokens")
       .select("id,user_id").eq("token", token).maybeSingle();
     if (existing.error) throw new AppError(503, "NOTIFICATION_DATA_UNAVAILABLE",

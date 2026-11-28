@@ -9,8 +9,8 @@ List<SuggestedAction> visibleTodayTasks(
   required bool planLookupFailed,
 }) {
   return (taskSet?.actions ?? const <SuggestedAction>[]).where((task) {
-    if (task.kind == 'ALLOCATION') return true;
-    if (task.kind != 'PRODUCTION' || !predictionsLoaded ||
+    if (task.kind != 'PRODUCTION') return true;
+    if (!predictionsLoaded ||
         planLookupFailed) {
       return false;
     }

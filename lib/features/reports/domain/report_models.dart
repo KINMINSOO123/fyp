@@ -318,15 +318,15 @@ class PlanningComparison {
 class SuggestedAction {
   const SuggestedAction({required this.kind, required this.title,
     required this.evidence, required this.why, required this.actionLabel,
-    required this.details, this.breadCategoryName});
+    required this.details, this.breadCategoryName, this.affectedUnits});
+  final int? affectedUnits;
   final String kind, title, evidence, why, actionLabel;
   final List<(String, String)> details;
   final String? breadCategoryName;
 
   factory SuggestedAction.fromJson(Map<String, dynamic> json) {
     final rawDetails = json['details'];
-    if (!const ['PRODUCTION', 'DONATION', 'DISPOSAL', 'BALANCE', 'ALLOCATION']
-            .contains(json['kind']) ||
+    if (json['kind'] is! String || (json['kind'] as String).trim().isEmpty ||
         json['title'] is! String || json['evidence'] is! String ||
         json['why'] is! String || json['actionLabel'] is! String ||
         (json['breadCategoryName'] != null &&
@@ -336,6 +336,7 @@ class SuggestedAction {
     }
     return SuggestedAction(
       kind: json['kind'] as String,
+      affectedUnits: json['affectedUnits'] is int ? json['affectedUnits'] as int : null,
       title: json['title'] as String,
       evidence: json['evidence'] as String,
       why: json['why'] as String,
@@ -399,6 +400,37 @@ class SuggestionResult {
     }
     return SuggestionResult(status as String, raw.map((item) =>
       SuggestedAction.fromJson(item as Map<String, dynamic>)).toList());
+  }
+}
+
+class DisposalEvidenceRecord {
+  const DisposalEvidenceRecord({
+    required this.categoryName,
+    required this.resultDate,
+    required this.disposalDate,
+    required this.quantity,
+    this.notes,
+  });
+
+  final String categoryName, resultDate, disposalDate;
+  final int quantity;
+  final String? notes;
+
+  factory DisposalEvidenceRecord.fromJson(Map<String, dynamic> json) {
+    final category = json['categoryName'];
+    final date = json['resultDate'];
+    final disposal = json['disposalDate'];
+    final quantity = json['quantity'];
+    final notes = json['notes'];
+    if (category is! String || date is! String || disposal is! String ||
+        DateTime.tryParse(date) == null || DateTime.tryParse(disposal) == null ||
+        quantity is! int || quantity <= 0 || (notes != null && notes is! String)) {
+      throw const FormatException('Invalid disposal evidence record.');
+    }
+    return DisposalEvidenceRecord(
+      categoryName: category, resultDate: date, disposalDate: disposal,
+      quantity: quantity, notes: notes as String?,
+    );
   }
 }
 

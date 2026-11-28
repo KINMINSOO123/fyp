@@ -1,11 +1,19 @@
+import '../../notifications/presentation/notification_burst.dart';
+import '../../notifications/domain/push_notification_link.dart';
+import 'dart:async';
+import 'dart:developer' as developer;
+
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../../../core/theme/bakery_theme.dart';
 import '../../../core/theme/bakery_widgets.dart';
 
 import '../../auth/application/session_controller.dart';
 import '../../profile/domain/user_profile.dart';
 import '../../profile/presentation/profile_screen.dart';
+import '../../profile/presentation/profile_avatar.dart';
 import '../../prediction/presentation/prediction_screen.dart';
 import '../../model_management/presentation/model_list_screen.dart';
 import '../../inventory/presentation/production_planning_screen.dart';
@@ -45,15 +53,116 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   RealtimeChannel? _notificationChannel;
+  late final _notificationBurst = NotificationBurst(_showNotificationBanner);
+  StreamSubscription<RemoteMessage>? _foregroundPush;
+  StreamSubscription<RemoteMessage>? _openedPush;
+  final _openedNotificationIds = <String>{};
+  final _shownDonationPushIds = <String>{};
+  static const _donationBridge = MethodChannel(
+    'smart_bakery/donation_notifications',
+  );
+  bool get _android =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  bool get _signedIn =>
+      mounted && widget.sessionController.status == SessionStatus.authenticated;
+
+  void _openPush(RemoteMessage message) => _openPushData(message.data);
+
+  void _openPushData(Map<String, dynamic> data) {
+    final id = pushNotificationId(data, widget.profile.userId);
+    if (!_signedIn || id == null || !_openedNotificationIds.add(id)) return;
+    _notificationBurst.suppress(id);
+    unawaited(_openNotifications(notificationId: id));
+  }
+
+  Future<void> _openLocalDonation() async {
+    try {
+      final data = await _donationBridge.invokeMapMethod<String, dynamic>(
+        'takeOpened',
+      );
+      if (data != null) _openPushData(data);
+    } catch (_) {
+      // The existing inbox remains accessible.
+    }
+  }
+
+  Future<void> _showForegroundDonation(RemoteMessage message, String id) async {
+    if (!_android ||
+        message.data['notificationType'] != 'DONATION_STATUS' ||
+        !_shownDonationPushIds.add(id)) {
+      return;
+    }
+    try {
+      await _donationBridge.invokeMethod<void>('show', {
+        'notificationId': id,
+        'recipientUserId': widget.profile.userId,
+        'title': message.notification?.title,
+        'body': message.notification?.body,
+      });
+    } catch (_) {
+      // Realtime and the foreground banner still work.
+    }
+  }
+
+  Future<void> _openInitialPush() async {
+    try {
+      final message = await FirebaseMessaging.instance.getInitialMessage();
+      if (message != null) _openPush(message);
+    } catch (_) {
+      // The authenticated inbox is still available.
+    }
+  }
+
+  void _showNotificationBanner(List<Map<String, dynamic>> records) {
+    if (!mounted ||
+        widget.sessionController.status != SessionStatus.authenticated) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          records.length == 1
+              ? 'New notification'
+              : '${records.length} new notifications',
+        ),
+        duration: const Duration(seconds: 3),
+        persist: MediaQuery.accessibleNavigationOf(context),
+        action: SnackBarAction(
+          label: 'View',
+          onPressed: () {
+            if (!mounted ||
+                widget.sessionController.status !=
+                    SessionStatus.authenticated) {
+              return;
+            }
+            _openNotifications(
+              notificationId: records.singleOrNull?['id'] as String?,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   final PosSimulationService _dateService = PosSimulationService();
   String? _bakeryToday;
   bool _dateLoading = true;
   bool _dateError = false;
   int _overviewRefresh = 0;
   int _dateLoadVersion = 0;
+  int _navigationVersion = 0;
+  Route<void>? _primaryTabRoute;
+  bool _managerRefreshPending = false;
+  Future<void>? _dateRequest;
 
-  Future<void> _loadBakeryDate() async {
+  Future<void> _loadBakeryDate() => _dateRequest ??= _fetchBakeryDate()
+      .whenComplete(() => _dateRequest = null);
+
+  Future<void> _fetchBakeryDate() async {
     final version = ++_dateLoadVersion;
+    final watch = Stopwatch()..start();
+    var outcome = 'ok';
     if (mounted) {
       setState(() {
         _dateLoading = true;
@@ -70,10 +179,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
       }
     } catch (_) {
+      outcome = 'failed';
       if (mounted && version == _dateLoadVersion) {
         setState(() => _dateError = true);
       }
     } finally {
+      if (!kReleaseMode && widget.profile.role == UserRole.bakeryManager) {
+        developer.log(
+          'bakery date: ${watch.elapsedMilliseconds} ms ($outcome)',
+          name: 'bakery.manager_home',
+        );
+      }
       if (mounted && version == _dateLoadVersion) {
         setState(() => _dateLoading = false);
       }
@@ -82,25 +198,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _loadBakeryDate();
-  }
-
-  String _initials(String name) {
-    final parts = name.trim().split(RegExp(r'\s+'));
-    if (parts.isEmpty || parts.first.isEmpty) return '?';
-    return parts.take(2).map((part) => part[0].toUpperCase()).join();
+    if (state == AppLifecycleState.resumed && _signedIn) {
+      _loadBakeryDate();
+      unawaited(PushRegistrationManager.instance.start(widget.profile.userId));
+    }
   }
 
   Future<void> _pushPage(Widget page) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
 
   Future<void> _openPage(Widget page) async {
+    final version = _navigationVersion;
     final current =
         RoleNavigationController.instance.state.value?.selectedIndex ?? 0;
     final target = _navigationIndex(page);
     RoleNavigationController.instance.select(target);
     await _pushPage(page);
-    if (mounted) RoleNavigationController.instance.select(current);
+    if (!mounted) return;
+    if (version == _navigationVersion) {
+      RoleNavigationController.instance.select(current);
+    }
+    _managerPageClosed(page);
   }
 
   int _navigationIndex(Widget page) {
@@ -131,30 +249,58 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openRolePage(Widget page, int index) async {
+    final version = _navigationVersion;
     RoleNavigationController.instance.select(index);
-    await _pushPage(page);
-    if (mounted) RoleNavigationController.instance.select(0);
-    if (mounted && page is PosSimulationScreen) {
-      setState(() => _overviewRefresh++);
+    final route = MaterialPageRoute<void>(builder: (_) => page);
+    _primaryTabRoute = route;
+    await Navigator.of(context).push(route);
+    if (identical(_primaryTabRoute, route)) _primaryTabRoute = null;
+    if (!mounted) return;
+    if (version == _navigationVersion) {
+      RoleNavigationController.instance.select(0);
+    }
+    _managerPageClosed(page);
+  }
+
+  void _managerPageClosed(Widget page) {
+    if (widget.profile.role != UserRole.bakeryManager) return;
+    if (page is PredictionScreen ||
+        page is ProductionPlanningScreen ||
+        page is PosSimulationScreen ||
+        page is InventoryAdminScreen ||
+        page is LeftoverManagementScreen ||
+        page is NotificationsScreen) {
+      _managerRefreshPending = true;
+    }
+    _refreshManagerHomeIfVisible();
+  }
+
+  void _refreshManagerHomeIfVisible() {
+    if (_managerRefreshPending &&
+        RoleNavigationController.instance.state.value?.selectedIndex == 0) {
+      setState(() {
+        _managerRefreshPending = false;
+        _overviewRefresh++;
+      });
     }
   }
 
-  Future<void> _signOut() async {
-    RoleNavigationController.instance.clear();
-    final channel = _notificationChannel;
-    if (channel != null) {
-      await Supabase.instance.client.removeChannel(channel);
-      _notificationChannel = null;
-    }
-    await PushRegistrationManager.instance.stop();
-    await widget.sessionController.signOut();
-  }
+  Future<void> _signOut() => widget.sessionController.signOut();
 
   void _openNavigation(int index) {
+    if (RoleNavigationController.instance.state.value?.selectedIndex == index &&
+        (ModalRoute.of(context)?.isCurrent == true ||
+            _primaryTabRoute?.isCurrent == true)) {
+      return;
+    }
+    final version = ++_navigationVersion;
     final navigator = Navigator.of(context);
     navigator.popUntil((route) => route.isFirst);
     RoleNavigationController.instance.select(index);
-    if (index == 0) return;
+    if (index == 0) {
+      _refreshManagerHomeIfVisible();
+      return;
+    }
     final manager = widget.profile.role == UserRole.bakeryManager;
     final page = manager
         ? switch (index) {
@@ -164,15 +310,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _ => ManagerMoreScreen(
               userId: widget.profile.userId,
               sessionController: widget.sessionController,
+              onSummaryChanged: () => _managerRefreshPending = true,
             ),
           }
         : switch (index) {
             1 => const InventoryAdminScreen(role: UserRole.systemAdministrator),
             2 => const ModelListScreen(),
-            3 => const ReportsScreen(showPredictionAccuracy: false),
+            3 => ReportsScreen(
+              showPredictionAccuracy: false,
+              openBakeryOperations: _openBakeryOperations,
+            ),
             _ => const SettingsScreen(),
           };
-    Future<void>.delayed(Duration.zero, () => _openRolePage(page, index));
+    Future<void>.delayed(Duration.zero, () {
+      if (mounted && version == _navigationVersion) {
+        return _openRolePage(page, index);
+      }
+    });
   }
 
   @override
@@ -181,6 +335,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _loadBakeryDate();
     PushRegistrationManager.instance.start(widget.profile.userId);
+    if (PushRegistrationManager.instance.available) {
+      _foregroundPush = FirebaseMessaging.onMessage.listen((message) {
+        final id = pushNotificationId(message.data, widget.profile.userId);
+        if (_signedIn && id != null) {
+          _notificationBurst.add({'id': id});
+          unawaited(_showForegroundDonation(message, id));
+        }
+      });
+      _openedPush = FirebaseMessaging.onMessageOpenedApp.listen(_openPush);
+      if (_android) {
+        _donationBridge.setMethodCallHandler((call) async {
+          if (call.method == 'notificationOpened') await _openLocalDonation();
+        });
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_signedIn) {
+          unawaited(_openInitialPush());
+          if (_android) unawaited(_openLocalDonation());
+        }
+      });
+    }
     _notificationChannel = Supabase.instance.client
         .channel('home-notifications:${widget.profile.userId}')
         .onPostgresChanges(
@@ -192,18 +367,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             column: 'recipient_user_id',
             value: widget.profile.userId,
           ),
-          callback: (_) {
-            if (!mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: const Text('New notification'),
-                action: SnackBarAction(
-                  label: 'View',
-                  onPressed: () => _openNotifications(),
-                ),
-              ),
-            );
-          },
+          callback: (event) => _notificationBurst.add(event.newRecord),
         )
         .subscribe();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -220,8 +384,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _openNotifications() => _openPage(
-    NotificationsScreen(userId: widget.profile.userId),
+  Future<void> _openNotifications({String? notificationId}) => _openPage(
+    NotificationsScreen(
+      userId: widget.profile.userId,
+      initialNotificationId: notificationId,
+      manager: widget.profile.role == UserRole.bakeryManager,
+    ),
   );
 
   Future<void> _openManagerDestination(String destination) async {
@@ -230,6 +398,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await _openPage(const PredictionScreen(role: UserRole.bakeryManager));
       case 'plan':
         await _openPage(const ProductionPlanningScreen());
+      case 'today-plan':
+        await _openPage(ProductionPlanningScreen(initialDate: _bakeryToday));
       case 'pos':
         await _openPage(
           const PosSimulationScreen(role: UserRole.bakeryManager),
@@ -237,6 +407,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       case 'inventory':
         await _openPage(
           const InventoryAdminScreen(role: UserRole.bakeryManager),
+        );
+      case 'low-stock':
+        await _openPage(
+          const InventoryAdminScreen(
+            role: UserRole.bakeryManager,
+            initialTab: 1,
+            initialLowStockOnly: true,
+          ),
         );
       case 'expiring-batches':
         await _openPage(const StockExpiryScreen(expiringSoon: true));
@@ -249,14 +427,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       case 'reports':
         await _openPage(const ReportsScreen());
     }
-    if (mounted) setState(() => _overviewRefresh++);
   }
 
   Future<void> _openManagerPredictionForDate(String targetDate) async {
     await _openPage(
       PredictionScreen(role: UserRole.bakeryManager, initialDate: targetDate),
     );
-    if (mounted) setState(() => _overviewRefresh++);
   }
 
   Future<void> _openManagerTodayAction(
@@ -269,6 +445,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       today,
     ).add(const Duration(days: 1)).toIso8601String().substring(0, 10);
     final page = switch (destination) {
+      'inventory' => const InventoryAdminScreen(
+        role: UserRole.bakeryManager,
+        initialTab: 1,
+      ),
       'leftovers' => LeftoverManagementScreen(
         role: UserRole.bakeryManager,
         initialDate: today,
@@ -284,8 +464,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     };
     await _openPage(page);
-    if (mounted) await _loadBakeryDate();
   }
+
+  Future<void> _openBakeryOperations() => _pushPage(
+    Scaffold(
+      appBar: AppBar(title: const Text('Bakery operations')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          for (final (title, page) in <(String, Widget)>[
+            (
+              'Demand Prediction',
+              const PredictionScreen(role: UserRole.systemAdministrator),
+            ),
+            (
+              'POS Simulation',
+              const PosSimulationScreen(role: UserRole.systemAdministrator),
+            ),
+            (
+              'Leftovers and Donations',
+              const LeftoverManagementScreen(
+                role: UserRole.systemAdministrator,
+              ),
+            ),
+          ])
+            ListTile(
+              title: Text(title),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _pushPage(page),
+            ),
+        ],
+      ),
+    ),
+  );
 
   Future<void> _openAdminDestination(String destination) async {
     final page = switch (destination) {
@@ -306,6 +517,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _notificationBurst.dispose();
+    if (_android && _openedPush != null) {
+      _donationBridge.setMethodCallHandler(null);
+    }
+    unawaited(_foregroundPush?.cancel());
+    unawaited(_openedPush?.cancel());
     WidgetsBinding.instance.removeObserver(this);
     _dateService.close();
     final channel = _notificationChannel;
@@ -347,17 +564,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             tooltip: 'Profile',
             onPressed: () =>
                 _openPage(ProfileScreen(sessionController: sessionController)),
-            icon: CircleAvatar(
+            icon: ProfileAvatar(
+              name: profile.fullName,
+              photoUrl: profile.photoUrl,
               radius: 15,
-              backgroundColor: BakeryColors.accent,
-              child: Text(
-                _initials(profile.fullName),
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: BakeryColors.primary,
-                ),
-              ),
             ),
           ),
           IconButton(
@@ -390,7 +600,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(height: 8),
               Text(
                 'Welcome, ${profile.fullName}',
-                style: Theme.of(context).textTheme.headlineSmall,
+                style: profile.role == UserRole.systemAdministrator
+                    ? Theme.of(context).textTheme.titleLarge
+                    : Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 4),
               Text(
@@ -412,273 +624,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (profile.role == UserRole.systemAdministrator) ...[
                 AdminOverview(
                   open: _openAdminDestination,
+                  reviewModels: (ids) =>
+                      _openAdminPage(ModelListScreen(reviewCategoryIds: ids)),
                   refreshToken: _overviewRefresh,
                 ),
                 const BakerySectionHeader('Quick actions'),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final actions = <(IconData, String, Widget)>[
-                      (
-                        Icons.bakery_dining_outlined,
-                        'Bread & Recipes',
-                        const InventoryAdminScreen(),
-                      ),
-                      (
-                        Icons.inventory_2_outlined,
-                        'Ingredients',
-                        const InventoryAdminScreen(initialTab: 1),
-                      ),
-                      (
-                        Icons.model_training_outlined,
-                        'Model Management',
-                        const ModelListScreen(),
-                      ),
-                      (Icons.people_outline, 'Users', const UserListScreen()),
-                      (
-                        Icons.auto_awesome_outlined,
-                        'AI Suggestions',
-                        const AiSuggestionsScreen(),
-                      ),
-                      (
-                        Icons.settings_outlined,
-                        'Bakery Settings',
-                        const SettingsScreen(),
-                      ),
-                    ];
-                    final width = (constraints.maxWidth - 8) / 2;
-                    return Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        for (final action in actions)
-                          SizedBox(
-                            width: width,
-                            child: BakeryQuickAction(
-                              icon: action.$1,
-                              label: action.$2,
-                              onTap: () => _openAdminPage(action.$3),
-                            ),
-                          ),
-                      ],
-                    );
-                  },
+                BakeryActionCard(
+                  icon: Icons.people_outline,
+                  title: 'Users and Roles',
+                  onTap: () => _openAdminPage(const UserListScreen()),
+                ),
+                BakeryActionCard(
+                  icon: Icons.auto_awesome_outlined,
+                  title: 'AI Bread Suggestions',
+                  onTap: () => _openAdminPage(const AiSuggestionsScreen()),
                 ),
               ],
               const SizedBox(height: 12),
-              ExpansionTile(
-                title: const Text('All features and account'),
-                leading: const Icon(Icons.apps_outlined),
-                children: [
-                  const BakerySectionHeader('Your account'),
-                  BakeryActionCard(
-                    icon: Icons.notifications_outlined,
-                    title: 'Notifications',
-                    subtitle: 'Review your alerts and delivery preferences.',
-                    onTap: _openNotifications,
-                  ),
-                  const SizedBox(height: 16),
-                  BakeryActionCard(
-                    icon: Icons.person_outline,
-                    title: 'Profile',
-                    subtitle: '${profile.fullName} · $roleLabel',
-                    onTap: () => _openPage(
-                      ProfileScreen(sessionController: sessionController),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  if (profile.role == UserRole.systemAdministrator)
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.manage_accounts_outlined),
-                        title: const Text('Users and Roles'),
-                        subtitle: const Text(
-                          'Manage user accounts, assigned roles and account status.',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openPage(const UserListScreen()),
-                      ),
-                    ),
-                  const SizedBox(height: 16),
-                  if (profile.role == UserRole.systemAdministrator) ...[
-                    const BakerySectionHeader('Administration'),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.settings_outlined),
-                        title: const Text('Bakery and Prediction Settings'),
-                        subtitle: const Text(
-                          'Edit validated bakery details and prediction factors.',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openPage(const SettingsScreen()),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.event_outlined),
-                        title: const Text('KL Public Holidays'),
-                        subtitle: const Text(
-                          'View KL holidays and refresh published calendar data.',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openPage(const CalendarScreen()),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    BakeryActionCard(
-                      icon: Icons.auto_awesome_outlined,
-                      title: 'AI Bread Suggestions',
-                      subtitle: 'Review draft bread categories and recipes.',
-                      onTap: () => _openPage(const AiSuggestionsScreen()),
-                    ),
-                    const SizedBox(height: 16),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.history_outlined),
-                        title: const Text('Audit History'),
-                        subtitle: const Text(
-                          'Review recorded user and system actions.',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openPage(const AuditScreen()),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.inventory_outlined),
-                        title: const Text('Inventory Administration'),
-                        subtitle: const Text(
-                          'Manage catalogue and ingredients; view batches.',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openPage(
-                          const InventoryAdminScreen(
-                            role: UserRole.systemAdministrator,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.local_shipping_outlined),
-                        title: const Text('Restock Requests'),
-                        subtitle: const Text(
-                          'View historical manager restock requests.',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openPage(const RestockAdminScreen()),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.model_training),
-                        title: const Text('Model Management'),
-                        subtitle: const Text(
-                          'Train, evaluate and manage model versions.',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openPage(const ModelListScreen()),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
-                  const BakerySectionHeader('Bakery operations'),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.auto_graph),
-                      title: const Text('Demand Prediction'),
-                      subtitle: Text(
-                        profile.role == UserRole.bakeryManager
-                            ? 'Generate and review next-day predictions.'
-                            : 'Review saved next-day predictions.',
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => _openPage(
-                        PredictionScreen(role: profile.role),
-                      ),
-                    ),
-                  ),
-                  if (profile.role == UserRole.bakeryManager) ...[
-                    const SizedBox(height: 16),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.inventory_2_outlined),
-                        title: const Text('Production Planning'),
-                        subtitle: const Text(
-                          'Review shared stock and confirm next-day production.',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () =>
-                            _openPage(const ProductionPlanningScreen()),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.point_of_sale_outlined),
-                      title: const Text('POS Simulation'),
-                      subtitle: Text(
-                        profile.role == UserRole.bakeryManager
-                            ? 'Run confirmed production and review simulated sales.'
-                            : 'Review completed simulated sales.',
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => _openPage(
-                        PosSimulationScreen(role: profile.role),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.volunteer_activism_outlined),
-                      title: const Text('Leftovers and Donations'),
-                      subtitle: Text(
-                        profile.role == UserRole.bakeryManager
-                            ? 'Allocate simulated leftovers and update donation progress.'
-                            : 'Review completed leftover allocations.',
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => _openPage(
-                        LeftoverManagementScreen(role: profile.role),
-                      ),
-                    ),
-                  ),
-                  if (profile.role == UserRole.systemAdministrator) ...[
-                    const SizedBox(height: 16),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.handshake_outlined),
-                        title: const Text('Charity Partners'),
-                        subtitle: const Text(
-                          'Add, update and deactivate donation partners.',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () =>
-                            _openPage(const CharityPartnersScreen()),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.assessment_outlined),
-                      title: const Text('Dashboard and Reports'),
-                      subtitle: const Text(
-                        'Review simulated results and save filtered CSV or PDF reports.',
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => _openPage(ReportsScreen(
-                        showPredictionAccuracy: profile.role == UserRole.bakeryManager,
-                      )),
-                    ),
-                  ),
-                ],
-              ),
               if (isSigningOut) ...[
                 const SizedBox(height: 24),
                 const Center(child: CircularProgressIndicator()),

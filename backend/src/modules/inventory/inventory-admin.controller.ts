@@ -6,7 +6,7 @@ export class InventoryAdminController {
   constructor(private readonly service: Pick<InventoryAdminService,
     "listCategories" | "listIngredients" | "listRecipes" | "listBatches" |
     "saveCategory" | "saveIngredient" | "replaceRecipe" | "receiveBatch" |
-    "adjustBatch" | "categoryLifecycleStatus" | "deleteUnusedCategory"> = new InventoryAdminService()) {}
+    "adjustBatch" | "receiveBatches" | "categoryLifecycleStatus" | "deleteUnusedCategory"> = new InventoryAdminService()) {}
 
   private actor(req: Parameters<RequestHandler>[0]): string {
     if (!req.auth) throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
@@ -48,6 +48,9 @@ export class InventoryAdminController {
   };
   receiveBatch: RequestHandler = async (req, res) => {
     res.status(201).json({ data: await this.service.receiveBatch(this.actor(req), req.body) });
+  };
+  receiveBatches: RequestHandler = async (req, res) => {
+    res.status(201).json({ data: await this.service.receiveBatches(this.actor(req), req.body) });
   };
   adjustBatch: RequestHandler = async (req, res) => {
     res.json({ data: await this.service.adjustBatch(this.actor(req), req.params.batchId as string, req.body) });

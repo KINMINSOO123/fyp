@@ -15,12 +15,24 @@ export class ReportController {
     res.json({ data: await this.service.todayActions() });
   };
 
+  homeStock: RequestHandler = async (req, res) => {
+    res.json({ data: await this.service.homeStock(req.query.date) });
+  };
+
+  homeHistory: RequestHandler = async (req, res) => {
+    res.json({ data: await this.service.homeHistory(req.query.date) });
+  };
+
   categories: RequestHandler = async (_req, res): Promise<void> => {
     res.json({ data: await this.service.categories() });
   };
 
   dailyRecords: RequestHandler = async (req, res): Promise<void> => {
     res.json({ data: await this.service.dailyRecords(req.query) });
+  };
+
+  disposalEvidence: RequestHandler = async (req, res): Promise<void> => {
+    res.json({ data: await this.service.disposalEvidence(req.query) });
   };
 
   predictionAccuracy: RequestHandler = async (req, res): Promise<void> => {

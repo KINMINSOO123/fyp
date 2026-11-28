@@ -55,14 +55,18 @@ export class LeftoverManagementService {
   }
 
   async listWaste(rawQuery: unknown) {
-    const query = object(rawQuery, ["date"]);
+    const query = object(rawQuery, ["date", "page"]);
+    const page = query.page === undefined ? undefined : Number(query.page);
+    if (page !== undefined && (!Number.isSafeInteger(page) || page < 1 || page > 42_949_672)) {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid history page.");
+    }
     if (typeof query.date !== "string" || !isCalendarDate(query.date)) {
       throw new AppError(400, "VALIDATION_ERROR", "A valid date is required.");
     }
     const repo = await this.repo();
     if (!repo.listWaste) throw new AppError(503, "WASTE_HISTORY_UNAVAILABLE",
       "Disposal history is unavailable.");
-    return repo.listWaste(query.date);
+    return repo.listWaste(query.date, page);
   }
 
   async recommendation(resultId: string) {

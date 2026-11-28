@@ -48,7 +48,10 @@ class AiBreadSuggestion {
 }
 
 abstract class AiSuggestionsGateway {
-  Future<List<AiBreadSuggestion>> generate(String description);
+  Future<List<AiBreadSuggestion>> generate(
+    String description, {
+    String? photoJpeg,
+  });
 }
 
 class AiSuggestionsService implements AiSuggestionsGateway {
@@ -57,9 +60,13 @@ class AiSuggestionsService implements AiSuggestionsGateway {
   final ApiClient _apiClient;
 
   @override
-  Future<List<AiBreadSuggestion>> generate(String description) async {
+  Future<List<AiBreadSuggestion>> generate(
+    String description, {
+    String? photoJpeg,
+  }) async {
     final response = await _apiClient.postJson('/api/admin/ai-suggestions', {
       'description': description,
+      'photoJpeg': ?photoJpeg,
     }, timeout: const Duration(seconds: 30));
     final data = response['data'] as Map<String, dynamic>;
     return (data['suggestions'] as List<dynamic>)

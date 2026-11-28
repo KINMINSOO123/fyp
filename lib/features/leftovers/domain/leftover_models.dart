@@ -4,6 +4,7 @@ class LeftoverRow {
     required this.breadCategoryName,
     required this.leftover,
     required this.donated,
+    this.reserved = 0,
     required this.wasted,
     required this.remainingUnallocated,
   });
@@ -11,6 +12,7 @@ class LeftoverRow {
   final String breadCategoryName;
   final int leftover;
   final int donated;
+  final int reserved;
   final int wasted;
   final int remainingUnallocated;
 
@@ -26,6 +28,10 @@ class LeftoverRow {
     }
     final leftover = json['leftover'] as int;
     final donated = json['donated'] as int;
+    final reserved = json['reservedForHandover'] as int? ?? 0;
+    if (reserved < 0 || reserved > donated) {
+      throw const FormatException('Invalid donation balance.');
+    }
     final wasted = json['wasted'] as int;
     final remaining = json['remainingUnallocated'] as int;
     if (leftover < 0 ||
@@ -39,7 +45,8 @@ class LeftoverRow {
       dailyResultId: json['dailyResultId'] as String,
       breadCategoryName: json['breadCategoryName'] as String,
       leftover: leftover,
-      donated: donated,
+      donated: donated - reserved,
+      reserved: reserved,
       wasted: wasted,
       remainingUnallocated: remaining,
     );
@@ -47,8 +54,12 @@ class LeftoverRow {
 }
 
 class LeftoverDay {
-  const LeftoverDay({required this.date, required this.bakeryToday,
-    required this.items, this.nextBoundaryAt});
+  const LeftoverDay({
+    required this.date,
+    required this.bakeryToday,
+    required this.items,
+    this.nextBoundaryAt,
+  });
   final String date;
   final String bakeryToday;
   final DateTime? nextBoundaryAt;
@@ -56,10 +67,11 @@ class LeftoverDay {
   bool get allocationOpen => date == bakeryToday;
   factory LeftoverDay.fromJson(Map<String, dynamic> json) {
     final items = json['items'];
-    if (json['date'] is! String || json['bakeryToday'] is! String ||
+    if (json['date'] is! String ||
+        json['bakeryToday'] is! String ||
         (json['nextBoundaryAt'] != null &&
-         (json['nextBoundaryAt'] is! String ||
-          DateTime.tryParse(json['nextBoundaryAt'] as String) == null)) ||
+            (json['nextBoundaryAt'] is! String ||
+                DateTime.tryParse(json['nextBoundaryAt'] as String) == null)) ||
         items is! List ||
         items.any((item) => item is! Map<String, dynamic>)) {
       throw const FormatException('Invalid leftover list.');
@@ -67,8 +79,9 @@ class LeftoverDay {
     return LeftoverDay(
       date: json['date'] as String,
       bakeryToday: json['bakeryToday'] as String,
-      nextBoundaryAt: json['nextBoundaryAt'] == null ? null :
-        DateTime.parse(json['nextBoundaryAt'] as String),
+      nextBoundaryAt: json['nextBoundaryAt'] == null
+          ? null
+          : DateTime.parse(json['nextBoundaryAt'] as String),
       items: items
           .map((item) => LeftoverRow.fromJson(item as Map<String, dynamic>))
           .toList(),
@@ -78,6 +91,7 @@ class LeftoverDay {
 
 class WasteRow {
   const WasteRow({
+    this.createdAt,
     required this.dailyResultId,
     required this.quantity,
     required this.reason,
@@ -86,6 +100,7 @@ class WasteRow {
   final String dailyResultId;
   final int quantity;
   final String reason;
+  final DateTime? createdAt;
   final String? notes;
   factory WasteRow.fromJson(Map<String, dynamic> json) {
     const labels = {
@@ -104,6 +119,7 @@ class WasteRow {
     final code = json['reasonCode'];
     final legacy = json['legacyReason'];
     return WasteRow(
+      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
       dailyResultId: json['dailyResultId'] as String,
       quantity: json['quantity'] as int,
       reason: code == null
@@ -143,6 +159,8 @@ class CharityPartner {
 
 class DonationRow {
   const DonationRow({
+    this.dailyResultId,
+    this.createdAt,
     required this.id,
     required this.charityPartnerName,
     required this.quantity,
@@ -150,6 +168,8 @@ class DonationRow {
   });
   final String id;
   final String charityPartnerName;
+  final String? dailyResultId;
+  final DateTime? createdAt;
   final int quantity;
   final String status;
   factory DonationRow.fromJson(Map<String, dynamic> json) {
@@ -161,6 +181,8 @@ class DonationRow {
       throw const FormatException('Invalid donation record.');
     }
     return DonationRow(
+      dailyResultId: json['dailyResultId'] as String?,
+      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
       id: json['id'] as String,
       charityPartnerName: json['charityPartnerName'] as String,
       quantity: json['quantity'] as int,

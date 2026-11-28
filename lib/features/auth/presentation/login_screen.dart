@@ -5,9 +5,16 @@ import '../../../core/theme/bakery_widgets.dart';
 import '../application/session_controller.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({required this.sessionController, super.key});
+  const LoginScreen({
+    required this.sessionController,
+    this.onForgotPassword,
+    this.onGoogleSignIn,
+    super.key,
+  });
 
   final SessionController sessionController;
+  final ValueChanged<String>? onForgotPassword;
+  final Future<void> Function()? onGoogleSignIn;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -186,7 +193,9 @@ class _LoginScreenState extends State<LoginScreen> {
                             const SizedBox(height: 24),
                             FilledButton(
                               onPressed: _isLoading ? null : _submit,
-                              child: _isLoading
+                              child:
+                                  _isLoading &&
+                                      !widget.sessionController.waitingForGoogle
                                   ? const SizedBox.square(
                                       dimension: 20,
                                       child: CircularProgressIndicator(
@@ -195,6 +204,39 @@ class _LoginScreenState extends State<LoginScreen> {
                                     )
                                   : const Text('Log In'),
                             ),
+                            if (widget.onForgotPassword case final onForgot?)
+                              TextButton(
+                                onPressed: _isLoading
+                                    ? null
+                                    : () => onForgot(_emailController.text),
+                                child: const Text('Forgot password?'),
+                              ),
+                            if (widget.onGoogleSignIn case final onGoogle?)
+                              OutlinedButton(
+                                onPressed: _isLoading ? null : onGoogle,
+                                child: widget.sessionController.waitingForGoogle
+                                    ? const Wrap(
+                                        spacing: 8,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          SizedBox.square(
+                                            dimension: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          ),
+                                          Text('Waiting for Google…'),
+                                        ],
+                                      )
+                                    : const Text('Continue with Google'),
+                              ),
+                            if (widget.sessionController.waitingForGoogle)
+                              TextButton(
+                                onPressed:
+                                    widget.sessionController.cancelGoogleSignIn,
+                                child: const Text('Cancel Google sign-in'),
+                              ),
                           ],
                         ),
                       ),

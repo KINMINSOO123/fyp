@@ -4,14 +4,16 @@ import '../../../core/network/api_exception.dart';
 import '../data/inventory_admin_service.dart';
 import '../domain/expiring_batches.dart';
 import '../../profile/domain/user_profile.dart';
-import 'restock_admin_screen.dart';
 import 'manager_restock_screen.dart';
 import 'recipe_editor_screen.dart';
-import 'category_form_dialog.dart';
-import 'ingredient_form_dialog.dart';
+import 'category_form_screen.dart';
+import 'category_thumbnail.dart';
+import 'ingredient_form_screen.dart';
 import '../../administration/presentation/ai_suggestions_screen.dart';
 import '../../pos_simulation/data/pos_simulation_service.dart';
 import 'batch_stock_removal_dialog.dart';
+import 'restock_admin_screen.dart';
+import 'stock_expiry_screen.dart';
 
 enum _CategoryFilter { all, active, inactive }
 
@@ -69,14 +71,18 @@ class InventoryAdminScreen extends StatefulWidget {
     this.bakeryToday,
     this.role = UserRole.systemAdministrator,
     this.initialTab = 0,
+    this.initialLowStockOnly = false,
     this.expiringSoon = false,
+    this.batchManagement = false,
     super.key,
   });
   final InventoryAdminGateway? gateway;
   final Future<String> Function()? bakeryToday;
   final UserRole role;
   final int initialTab;
+  final bool initialLowStockOnly;
   final bool expiringSoon;
+  final bool batchManagement;
 
   @override
   State<InventoryAdminScreen> createState() => _InventoryAdminScreenState();
@@ -99,7 +105,7 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
   final _ingredientSearch = TextEditingController();
   _CategoryFilter _categoryFilter = _CategoryFilter.all;
   _IngredientFilter _ingredientFilter = _IngredientFilter.all;
-  bool _lowStockOnly = false;
+  late bool _lowStockOnly = widget.initialLowStockOnly;
 
   Map<String, dynamic>? _batchIngredient(Map<String, dynamic> batch) {
     for (final item in _ingredients) {
@@ -191,15 +197,23 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
   @override
   void initState() {
     super.initState();
-    _batchFilter = widget.expiringSoon ? _BatchFilter.expiringSoon : _BatchFilter.all;
+    _batchFilter = widget.expiringSoon
+        ? _BatchFilter.expiringSoon
+        : _BatchFilter.all;
     _gateway = widget.gateway ?? InventoryAdminService();
-    if (widget.bakeryToday == null) _dateService = PosSimulationService();
+    if (widget.bakeryToday == null && widget.batchManagement) {
+      _dateService = PosSimulationService();
+    }
     _load();
   }
 
   int? _expiryDays(Map<String, dynamic> batch) => _bakeryToday == null
-      ? null : expiryDaysRemaining(batch, _bakeryToday!,
-          _batchIngredient(batch)?['isActive'] == true);
+      ? null
+      : expiryDaysRemaining(
+          batch,
+          _bakeryToday!,
+          _batchIngredient(batch)?['isActive'] == true,
+        );
 
   Future<void> _viewRecipes(Map<String, dynamic> batch) async {
     final ingredientId = batch['ingredientId'];
@@ -215,28 +229,39 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
-        builder: (sheetContext) => SafeArea(child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: SingleChildScrollView(child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('Recipes using ${_batchIngredient(batch)?['name'] ?? 'ingredient'}',
-                  style: Theme.of(sheetContext).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              if (matches.isEmpty) const Text('No active bread recipes use this ingredient.'),
-              for (final name in matches) Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5), child: Text(name)),
-              const SizedBox(height: 12),
-              const Text('Check demand before planning production.'),
-            ],
-          )),
-        )),
+        builder: (sheetContext) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Recipes using ${_batchIngredient(batch)?['name'] ?? 'ingredient'}',
+                    style: Theme.of(sheetContext).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  if (matches.isEmpty)
+                    const Text('No active bread recipes use this ingredient.'),
+                  for (final name in matches)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 5),
+                      child: Text(name),
+                    ),
+                  const SizedBox(height: 12),
+                  const Text('Check demand before planning production.'),
+                ],
+              ),
+            ),
+          ),
+        ),
       );
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(_message(error))));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(_message(error))));
       }
     }
   }
@@ -265,14 +290,18 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
     try {
       final categories = await _gateway.categories();
       final ingredients = await _gateway.ingredients();
-      final today =
-          await (widget.bakeryToday?.call() ?? _dateService!.getBakeryToday());
-      DateTime.parse(today);
+      String? today;
       final batches = <Map<String, dynamic>>[];
-      for (var page = 1; ; page++) {
-        final items = await _gateway.batches(page);
-        batches.addAll(items);
-        if (items.length < 50) break;
+      if (widget.batchManagement) {
+        today =
+            await (widget.bakeryToday?.call() ??
+                _dateService!.getBakeryToday());
+        DateTime.parse(today);
+        for (var page = 1; ; page++) {
+          final items = await _gateway.batches(page);
+          batches.addAll(items);
+          if (items.length < 50) break;
+        }
       }
       batches.sort((a, b) {
         final expiry = (a['expiryDate'] as String).compareTo(
@@ -335,14 +364,15 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
     }
   }
 
-  Future<void> _categoryDialog([Map<String, dynamic>? existing]) async {
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (_) => CategoryFormDialog(
-        existing: existing,
-        initialOrder: _categories.length + 1,
-        save: (values, id) => _gateway.saveCategory(values, id: id),
-        errorMessage: _message,
+  Future<void> _openCategoryForm([Map<String, dynamic>? existing]) async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => CategoryFormScreen(
+          existing: existing,
+          initialOrder: _categories.length + 1,
+          save: (values, id) => _gateway.saveCategory(values, id: id),
+          errorMessage: _message,
+        ),
       ),
     );
     if (saved == true && mounted) await _load();
@@ -370,7 +400,8 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
       'production': 'Production',
       'results': 'Results',
       'sales': 'Sales history',
-      'simulationBaselines': 'Simulation baseline',
+      'simulationBaselines': 'Configured simulation baseline',
+      'replayReferences': 'Historical replay records',
       'settingsReferences': 'Prediction settings',
     };
     final dependencies = labels.entries
@@ -378,44 +409,108 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
         .toList();
     final pendingDecisions = status['pendingDecisions'] as int? ?? 0;
     final pendingPredictions = status['pendingPredictions'] as int? ?? 0;
-    final canDeactivate = pendingDecisions == 0 && pendingPredictions == 0;
+    final active = category['isActive'] == true;
+    final blocked = active && (pendingDecisions > 0 || pendingPredictions > 0);
     final name = category['name'] as String;
-    await showDialog<void>(
+    if (dependencies.isEmpty &&
+        pendingDecisions == 0 &&
+        pendingPredictions == 0) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Delete $name?'),
+          content: const Text('This permanently removes the bread category.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Delete category'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true && mounted) {
+        await _save(() => _gateway.deleteUnusedCategory(categoryId));
+      }
+      return;
+    }
+    final reason = switch (dependencies.map((entry) => entry.key).toSet()) {
+      final keys when keys.contains('results') =>
+        '$name has saved sales simulations.',
+      final keys
+          when keys.contains('decisions') || keys.contains('production') =>
+        '$name has saved production records.',
+      final keys when keys.contains('predictions') =>
+        '$name has saved predictions.',
+      final keys when keys.contains('sales') =>
+        '$name has saved sales history.',
+      final keys when keys.contains('recipes') => '$name has saved recipes.',
+      final keys when keys.contains('models') =>
+        '$name has saved model versions.',
+      final keys when keys.contains('replayReferences') =>
+        '$name appears in historical replay records.',
+      final keys when keys.contains('simulationBaselines') =>
+        '$name has a configured simulation baseline.',
+      _ => '$name is used in saved settings.',
+    };
+    final action = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text('Manage $name'),
+        title: Text(
+          blocked
+              ? '$name needs to stay active for now'
+              : active
+              ? 'Deactivate $name?'
+              : '$name cannot be deleted',
+        ),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (dependencies.isNotEmpty) ...[
+              if (blocked && pendingDecisions > 0)
+                Text(
+                  pendingDecisions == 1
+                      ? 'A confirmed production plan is still pending.'
+                      : '$pendingDecisions confirmed production plans are still pending.',
+                ),
+              if (blocked && pendingPredictions > 0)
+                Padding(
+                  padding: EdgeInsets.only(top: pendingDecisions > 0 ? 8 : 0),
+                  child: Text(
+                    pendingPredictions == 1
+                        ? 'A saved prediction is still waiting for sales processing.'
+                        : '$pendingPredictions saved predictions are still waiting for sales processing.',
+                  ),
+                ),
+              if (active && !blocked)
                 const Text(
-                  'Used categories cannot be permanently deleted. Deactivation preserves history.',
+                  'This bread will be hidden from new planning. Saved history remains available.',
+                ),
+              if (dependencies.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    active && !blocked
+                        ? '$reason Deactivate it to keep its history.'
+                        : reason,
+                  ),
                 ),
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,
-                  title: const Text('View linked records'),
+                  shape: const Border(),
+                  collapsedShape: const Border(),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                  title: const Text('View related activity'),
                   children: [
                     for (final entry in dependencies)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text('${entry.value}: ${status[entry.key]}'),
-                      ),
+                      Text('${entry.value}: ${status[entry.key]}'),
                   ],
                 ),
-              ] else
-                const Text(
-                  'No dependent records. Permanent deletion is available.',
-                ),
-              if (pendingDecisions > 0)
-                Text(
-                  '$pendingDecisions unprocessed confirmed decision(s) must be completed before deactivation.',
-                ),
-              if (pendingPredictions > 0)
-                Text(
-                  '$pendingPredictions saved prediction(s) for today or later are awaiting POS. Keep this category active.',
-                ),
+              ],
             ],
           ),
         ),
@@ -424,84 +519,41 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
             onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Close'),
           ),
-          if (category['isActive'] == true)
-            TextButton(
-              onPressed: canDeactivate
-                  ? () async {
-                      final confirmed = await showDialog<bool>(
-                        context: dialogContext,
-                        builder: (context) => AlertDialog(
-                          title: const Text('Deactivate category?'),
-                          content: Text(
-                            '$name will be hidden from new planning. Saved history remains available.',
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.pop(context, false),
-                              child: const Text('Cancel'),
-                            ),
-                            TextButton(
-                              onPressed: () => Navigator.pop(context, true),
-                              child: const Text('Confirm deactivation'),
-                            ),
-                          ],
-                        ),
-                      );
-                      if (confirmed != true || !dialogContext.mounted) return;
-                      await _save(
-                        () => _gateway.saveCategory({
-                          'name': category['name'],
-                          'description': category['description'],
-                          'displayOrder': category['displayOrder'],
-                          'shelfLifeHours': category['shelfLifeHours'],
-                          'sellingPrice': category['sellingPrice'],
-                          'isActive': false,
-                        }, id: categoryId),
-                      );
-                    }
-                  : null,
+          if (active && !blocked)
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, 'deactivate'),
               child: const Text('Deactivate'),
-            ),
-          if (dependencies.isEmpty)
-            TextButton(
-              onPressed: () async {
-                final confirmed = await showDialog<bool>(
-                  context: dialogContext,
-                  builder: (context) => AlertDialog(
-                    title: const Text('Delete category permanently?'),
-                    content: Text(
-                      '$name will be removed. This cannot be undone.',
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, false),
-                        child: const Text('Cancel'),
-                      ),
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, true),
-                        child: const Text('Delete'),
-                      ),
-                    ],
-                  ),
-                );
-                if (confirmed == true && dialogContext.mounted) {
-                  await _save(() => _gateway.deleteUnusedCategory(categoryId));
-                }
-              },
-              child: const Text('Delete permanently'),
             ),
         ],
       ),
     );
+    if (!mounted) return;
+    if (action == 'deactivate') {
+      await _save(
+        () => _gateway.saveCategory({
+          'name': category['name'],
+          'description': category['description'],
+          'displayOrder': category['displayOrder'],
+          'shelfLifeHours': category['shelfLifeHours'],
+          'sellingPrice': category['sellingPrice'],
+          'isActive': false,
+        }, id: categoryId),
+      );
+    }
   }
 
   Future<void> _ingredientDialog([Map<String, dynamic>? existing]) async {
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (_) => IngredientFormDialog(
-        existing: existing,
-        save: (values, id) => _gateway.saveIngredient(values, id: id),
-        errorMessage: _message,
+    final gateway = _gateway;
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => IngredientFormScreen(
+          existing: existing,
+          save: (values, id) => gateway.saveIngredient(values, id: id),
+          deleteUnused: gateway is IngredientDeletionGateway
+              ? (gateway as IngredientDeletionGateway).deleteUnusedIngredient
+              : null,
+          errorMessage: _message,
+        ),
       ),
     );
     if (saved == true && mounted) await _load();
@@ -576,7 +628,7 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
             runSpacing: 8,
             children: [
               FilledButton.icon(
-                onPressed: () => _categoryDialog(),
+                onPressed: () => _openCategoryForm(),
                 icon: const Icon(Icons.add),
                 label: const Text('Add category'),
               ),
@@ -638,66 +690,62 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
             color: Colors.white,
             child: Padding(
               padding: const EdgeInsets.all(12),
-              child: Column(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Text(
+                  CategoryThumbnail(url: category['photoUrl'] as String?),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
                           category['name'] as String,
-                          style: Theme.of(context).textTheme.titleMedium,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.bold),
                         ),
-                      ),
-                      if (!_manager)
-                        PopupMenuButton<String>(
-                          tooltip: 'Category actions',
-                          onSelected: (value) => value == 'edit'
-                              ? _categoryDialog(category)
-                              : _categoryLifecycle(category),
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: 'edit',
-                              child: Text('Edit category'),
+                        Wrap(
+                          spacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              'RM ${(category['sellingPrice'] as num).toStringAsFixed(2)}',
                             ),
-                            PopupMenuItem(
-                              value: 'lifecycle',
-                              child: Text('Manage category'),
+                            Chip(
+                              label: Text(
+                                category['isActive'] == true
+                                    ? 'Active'
+                                    : 'Inactive',
+                              ),
+                              visualDensity: VisualDensity.compact,
                             ),
                           ],
                         ),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        'RM ${(category['sellingPrice'] as num).toStringAsFixed(2)}',
-                      ),
-                      Chip(
-                        label: Text(
-                          category['isActive'] == true ? 'Active' : 'Inactive',
-                        ),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ],
-                  ),
-                  Text(
-                    'Display order ${category['displayOrder']}',
-                    style: Theme.of(context).textTheme.bodySmall,
+                        if (!_manager)
+                          TextButton.icon(
+                            onPressed: () => _recipeDialog(category),
+                            icon: const Icon(Icons.receipt_long_outlined),
+                            label: const Text('View recipe'),
+                          ),
+                      ],
+                    ),
                   ),
                   if (!_manager)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton.icon(
-                        onPressed: () => _recipeDialog(category),
-                        icon: const Icon(Icons.receipt_long_outlined),
-                        label: const Text('Recipe'),
-                      ),
+                    PopupMenuButton<String>(
+                      tooltip: 'Category actions',
+                      onSelected: (value) => value == 'edit'
+                          ? _openCategoryForm(category)
+                          : _categoryLifecycle(category),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'edit',
+                          child: Text('Edit category'),
+                        ),
+                        PopupMenuItem(
+                          value: 'lifecycle',
+                          child: Text('Manage category'),
+                        ),
+                      ],
                     ),
                 ],
               ),
@@ -832,6 +880,13 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
                               ),
                           ],
                         ),
+                        if (!_manager)
+                          TextButton.icon(
+                            onPressed: () =>
+                                _openBatchLookup(ingredient: ingredient),
+                            icon: const Icon(Icons.history),
+                            label: const Text('View batch history'),
+                          ),
                       ],
                     ),
                   ),
@@ -975,12 +1030,14 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
               children: [
                 const Icon(Icons.date_range_outlined),
                 const SizedBox(width: 8),
-                Expanded(child: Text(
-                  _receivedRange == null
-                      ? 'Received date: All dates'
-                      : 'Received: ${_shortDate(_receivedRange!.start.toIso8601String())} - '
-                            '${_shortDate(_receivedRange!.end.toIso8601String())}',
-                )),
+                Expanded(
+                  child: Text(
+                    _receivedRange == null
+                        ? 'Received date: All dates'
+                        : 'Received: ${_shortDate(_receivedRange!.start.toIso8601String())} - '
+                              '${_shortDate(_receivedRange!.end.toIso8601String())}',
+                  ),
+                ),
               ],
             ),
           ),
@@ -1027,126 +1084,177 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
             child: Text('No matching batches.'),
           ),
         ],
-        for (final batch in visible)
-          Card(
-            color: Colors.white,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _batchIngredient(batch)?['name'] as String? ?? 'Ingredient',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 4),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Chip(
-                      avatar: Icon(
-                        _expiryDays(batch) != null || _batchStatus(batch) == 'Expired'
-                            ? Icons.warning_amber_outlined
-                            : _batchUsable(batch)
-                            ? Icons.check_circle_outline
-                            : Icons.inventory_2_outlined,
-                        size: 16,
-                      ),
-                      label: Text(_expiryDays(batch) == null
-                          ? _batchStatus(batch) : expiryUrgency(_expiryDays(batch)!)),
-                      backgroundColor: _expiryDays(batch) == null
-                          ? null : const Color(0xFFFFEDCF),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                  Text(
-                    'Batch ${(batch['id'] as String).length <= 8 ? batch['id'] : (batch['id'] as String).substring(0, 8)}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${_formatGrams(batch['remainingQuantityGrams'] as num)} g remaining',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 6),
-                  _batchDetail(
-                    'Expires',
-                    _shortDate(batch['expiryDate'] as String),
-                  ),
-                  _batchDetail(
-                    'Received',
-                    _shortDate(batch['receivedDate'] as String),
-                  ),
-                  _batchDetail(
-                    'Batch cost',
-                    _moneyPerKg(batch['unitCostSnapshot'] as num),
-                  ),
-                  if (_expiryDays(batch) != null)
-                    TextButton.icon(
-                      onPressed: () => _viewRecipes(batch),
-                      icon: const Icon(Icons.menu_book_outlined),
-                      label: const Text('View recipes'),
-                    ),
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    shape: const Border(),
-                    collapsedShape: const Border(),
-                    title: const Text('Source details'),
-                    children: [
-                      _batchDetail('Stored status', batch['status'] as String),
-                      _batchDetail('Full reference', batch['id'] as String),
-                      if ((batch['source'] as String? ?? '').isNotEmpty)
-                        _batchDetail('Source', batch['source'] as String),
-                    ],
-                  ),
-                  if (_manager &&
-                      batch['status'] == 'ACTIVE' &&
-                      (batch['remainingQuantityGrams'] as num) > 0)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton.icon(
-                        onPressed: () => _removeDialog(batch),
-                        icon: const Icon(Icons.remove_circle_outline),
-                        label: const Text('Remove stock'),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
+        for (final batch in visible) _batchCard(batch),
       ],
     );
   }
 
+  Widget _batchCard(Map<String, dynamic> batch) => Card(
+    color: Colors.white,
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _batchIngredient(batch)?['name'] as String? ?? 'Ingredient',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Chip(
+              avatar: Icon(
+                _expiryDays(batch) != null || _batchStatus(batch) == 'Expired'
+                    ? Icons.warning_amber_outlined
+                    : _batchUsable(batch)
+                    ? Icons.check_circle_outline
+                    : Icons.inventory_2_outlined,
+                size: 16,
+              ),
+              label: Text(
+                _expiryDays(batch) == null
+                    ? _batchStatus(batch)
+                    : expiryUrgency(_expiryDays(batch)!),
+              ),
+              backgroundColor: _expiryDays(batch) == null
+                  ? null
+                  : const Color(0xFFFFEDCF),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+          Text(
+            'Batch ${(batch['id'] as String).length <= 8 ? batch['id'] : (batch['id'] as String).substring(0, 8)}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '${_formatGrams(batch['remainingQuantityGrams'] as num)} g remaining',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 6),
+          _batchDetail('Expires', _shortDate(batch['expiryDate'] as String)),
+          _batchDetail('Received', _shortDate(batch['receivedDate'] as String)),
+          _batchDetail(
+            'Batch cost',
+            _moneyPerKg(batch['unitCostSnapshot'] as num),
+          ),
+          if (_expiryDays(batch) != null)
+            TextButton.icon(
+              onPressed: () => _viewRecipes(batch),
+              icon: const Icon(Icons.menu_book_outlined),
+              label: const Text('View recipes'),
+            ),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            shape: const Border(),
+            collapsedShape: const Border(),
+            title: const Text('Source details'),
+            children: [
+              _batchDetail('Stored status', batch['status'] as String),
+              _batchDetail('Full reference', batch['id'] as String),
+              if ((batch['source'] as String? ?? '').isNotEmpty)
+                _batchDetail('Source', batch['source'] as String),
+            ],
+          ),
+          if (_manager &&
+              batch['status'] == 'ACTIVE' &&
+              (batch['remainingQuantityGrams'] as num) > 0)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => _removeDialog(batch),
+                icon: const Icon(Icons.remove_circle_outline),
+                label: const Text('Remove stock'),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  Future<void> _openBatchLookup({Map<String, dynamic>? ingredient}) =>
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => _AdminBatchLookup(
+            ingredient: ingredient,
+            fetch:
+                ({
+                  String? ingredientId,
+                  String? batchReference,
+                  required int page,
+                }) async {
+                  final lookup = _gateway;
+                  if (lookup is! InventoryBatchLookup) {
+                    throw const FormatException('Batch lookup unavailable.');
+                  }
+                  final dateFuture =
+                      widget.bakeryToday?.call() ??
+                      (_dateService ??= PosSimulationService())
+                          .getBakeryToday();
+                  final (today, batches) = await (
+                    dateFuture,
+                    (lookup as InventoryBatchLookup).lookupBatches(
+                      ingredientId: ingredientId,
+                      batchReference: batchReference,
+                      page: page,
+                    ),
+                  ).wait;
+                  _bakeryToday = today;
+                  return batches;
+                },
+            row: _batchCard,
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) => DefaultTabController(
-    length: 3,
-    initialIndex: widget.initialTab,
+    length: widget.batchManagement ? 1 : 2,
+    initialIndex: widget.batchManagement
+        ? 0
+        : (widget.initialTab == 2 ? 1 : widget.initialTab),
     child: Scaffold(
       appBar: AppBar(
         title: Text(
-          _manager ? 'Inventory & Batches' : 'Inventory Administration',
+          widget.batchManagement
+              ? 'Manage batches'
+              : (_manager ? 'Inventory' : 'Inventory Administration'),
         ),
-        bottom: const TabBar(
-          labelColor: Colors.white,
-          unselectedLabelColor: Color(0xFFEADFD9),
-          indicatorColor: Colors.white,
-          tabs: [
-            Tab(text: 'Categories'),
-            Tab(text: 'Ingredients'),
-            Tab(text: 'Batches'),
-          ],
-        ),
-        actions: [
-          if (_manager)
-            IconButton(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) =>
-                      const RestockAdminScreen(role: UserRole.bakeryManager),
-                ),
+        bottom: widget.batchManagement
+            ? null
+            : TabBar(
+                labelColor: Colors.white,
+                unselectedLabelColor: Color(0xFFEADFD9),
+                indicatorColor: Colors.white,
+                tabs: [
+                  const Tab(text: 'Categories'),
+                  const Tab(text: 'Ingredients'),
+                ],
               ),
-              icon: const Icon(Icons.local_shipping_outlined),
-              tooltip: 'Restock requests',
+        actions: [
+          if (!_manager)
+            PopupMenuButton<Widget>(
+              tooltip: 'Inventory shortcuts',
+              onSelected: (page) => Navigator.of(
+                context,
+              ).push(MaterialPageRoute<void>(builder: (_) => page)),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: StockExpiryScreen(
+                    role: UserRole.systemAdministrator,
+                    gateway: _gateway is StockExpiryGateway
+                        ? _gateway as StockExpiryGateway
+                        : null,
+                    onFindBatch: _openBatchLookup,
+                  ),
+                  child: const Text('Stock & Expiry'),
+                ),
+                const PopupMenuItem(
+                  value: RestockAdminScreen(),
+                  child: Text('Restock Requests'),
+                ),
+              ],
             ),
           if (!_manager)
             IconButton(
@@ -1180,9 +1288,129 @@ class _InventoryAdminScreenState extends State<InventoryAdminScreen> {
                 ),
               ),
             )
-          : TabBarView(
-              children: [_categoryList(), _ingredientList(), _batchList()],
-            ),
+          : widget.batchManagement
+          ? _batchList()
+          : TabBarView(children: [_categoryList(), _ingredientList()]),
     ),
   );
+}
+
+class _AdminBatchLookup extends StatefulWidget {
+  const _AdminBatchLookup({
+    this.ingredient,
+    required this.fetch,
+    required this.row,
+  });
+
+  final Map<String, dynamic>? ingredient;
+  final Future<List<Map<String, dynamic>>> Function({
+    String? ingredientId,
+    String? batchReference,
+    required int page,
+  })
+  fetch;
+  final Widget Function(Map<String, dynamic>) row;
+
+  @override
+  State<_AdminBatchLookup> createState() => _AdminBatchLookupState();
+}
+
+class _AdminBatchLookupState extends State<_AdminBatchLookup> {
+  final _input = TextEditingController();
+  final _rows = <Map<String, dynamic>>[];
+  String? _reference, _error;
+  int _page = 1;
+  bool _loading = false, _more = true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.ingredient != null) _load();
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({bool restart = false}) async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+      if (restart) {
+        _reference = _input.text.trim();
+        _page = 1;
+        _rows.clear();
+      }
+    });
+    try {
+      final rows = await widget.fetch(
+        ingredientId: widget.ingredient?['id'] as String?,
+        batchReference: _reference,
+        page: _page,
+      );
+      if (!mounted) return;
+      setState(() {
+        _rows.addAll(rows);
+        _page++;
+        _more = rows.length == 50;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error is ApiException
+              ? error.message
+              : 'Could not load batches.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ingredient = widget.ingredient;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(ingredient == null ? 'Find batch' : 'Batch history'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (ingredient == null) ...[
+            TextField(
+              controller: _input,
+              decoration: const InputDecoration(
+                labelText: 'Batch reference or full ID',
+              ),
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _load(restart: true),
+            ),
+            TextButton(
+              onPressed: _loading ? null : () => _load(restart: true),
+              child: const Text('Search'),
+            ),
+          ] else
+            Text(ingredient['name'] as String),
+          for (final row in _rows) widget.row(row),
+          if (_loading)
+            const LinearProgressIndicator()
+          else if (_error != null) ...[
+            Text(_error!),
+            TextButton(onPressed: _load, child: const Text('Retry')),
+          ] else if (_page > 1)
+            if (_rows.isEmpty)
+              const Text('No matching batches.')
+            else if (_more)
+              TextButton(
+                onPressed: _load,
+                child: const Text('Load more batches'),
+              ),
+        ],
+      ),
+    );
+  }
 }

@@ -173,12 +173,21 @@ class _PredictionScreenState extends State<PredictionScreen> {
         !_generating &&
         !_loading;
     return Scaffold(
-      appBar: AppBar(title: const Text('Demand Prediction'), actions: [
-        if (widget.role == UserRole.bakeryManager)
-          IconButton(tooltip: '7-day preview', icon: const Icon(Icons.bar_chart),
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => const SevenDayPreviewScreen()))),
-      ]),
+      appBar: AppBar(
+        title: const Text('Demand Prediction'),
+        actions: [
+          if (widget.role == UserRole.bakeryManager)
+            IconButton(
+              tooltip: 'Demand preview',
+              icon: const Icon(Icons.bar_chart),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const SevenDayPreviewScreen(),
+                ),
+              ),
+            ),
+        ],
+      ),
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: _load,
@@ -358,6 +367,9 @@ class _PredictionCard extends StatelessWidget {
             BakeryStatusChip(
               prediction.mode == PredictionMode.model
                   ? 'Random Forest'
+                  : prediction.contextSnapshot?['baseSource'] ==
+                        'OBSERVATION_MEAN'
+                  ? 'Estimated from sales history'
                   : 'Cold start',
               icon: Icons.model_training,
             ),

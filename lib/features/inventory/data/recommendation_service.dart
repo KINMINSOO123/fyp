@@ -2,6 +2,7 @@ import '../../../core/network/api_client.dart';
 import '../domain/recommendation_plan.dart';
 
 abstract interface class RecommendationGateway {
+  Future<void> confirmBulk(String date, Map<String, int> quantities);
   Future<RecommendationPlan> getPlan(
     String date, {
     String? revisingPredictionId,
@@ -18,6 +19,17 @@ class RecommendationService implements RecommendationGateway {
   RecommendationService({ApiClient? apiClient})
     : _apiClient = apiClient ?? ApiClient();
   final ApiClient _apiClient;
+
+  @override
+  Future<void> confirmBulk(String date, Map<String, int> quantities) async {
+    await _apiClient.putJson('/api/production-decisions/bulk', {
+      'date': date,
+      'selections': [
+        for (final item in quantities.entries)
+          {'predictionId': item.key, 'quantity': item.value},
+      ],
+    });
+  }
 
   RecommendationPlan _parse(Map<String, dynamic> response) {
     final data = response['data'];

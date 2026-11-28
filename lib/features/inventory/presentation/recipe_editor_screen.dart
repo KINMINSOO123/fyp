@@ -47,6 +47,7 @@ class _RecipeEditorScreenState extends State<RecipeEditorScreen> {
     final selected = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       builder: (sheetContext) {
         var query = '';
         return StatefulBuilder(
@@ -113,7 +114,7 @@ class _RecipeEditorScreenState extends State<RecipeEditorScreen> {
         );
       },
     );
-    if (selected != null && mounted) {
+    if (selected != null && mounted && _rows.contains(row)) {
       setState(() => row.ingredientId = selected);
     }
   }
@@ -146,87 +147,124 @@ class _RecipeEditorScreenState extends State<RecipeEditorScreen> {
     Navigator.pop(context, items);
   }
 
+  void _removeRow(_RecipeRow row) {
+    setState(() => _rows.remove(row));
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => row.controller.dispose(),
+    );
+  }
+
+  Widget _ingredientRow(_RecipeRow row) {
+    final name =
+        widget.ingredients
+            .where((item) => item['id'] == row.ingredientId)
+            .map((item) => item['name'] as String)
+            .firstOrNull ??
+        'Choose ingredient';
+    return Padding(
+      key: ObjectKey(row),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextButton(
+                  style: TextButton.styleFrom(
+                    alignment: AlignmentDirectional.centerStart,
+                  ),
+                  onPressed: () => _chooseIngredient(row),
+                  child: Text(name, textAlign: TextAlign.start),
+                ),
+                TextButton(
+                  onPressed: () => _removeRow(row),
+                  child: const Text('Remove'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 104,
+            child: Semantics(
+              label: 'Amount for $name in grams',
+              child: TextField(
+                controller: row.controller,
+                textAlign: TextAlign.end,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 12,
+                  ),
+                  suffixText: 'g',
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text('${widget.categoryName} recipe')),
     body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
+      top: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (var index = 0; index < _rows.length; index++)
-            Card(
-              color: Colors.white,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Ingredient ${index + 1}',
-                      style: Theme.of(context).textTheme.labelLarge,
-                    ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: () => _chooseIngredient(_rows[index]),
-                      icon: const Icon(Icons.search),
-                      label: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          widget.ingredients
-                                  .where(
-                                    (item) =>
-                                        item['id'] == _rows[index].ingredientId,
-                                  )
-                                  .map((item) => item['name'] as String)
-                                  .firstOrNull ??
-                              'Choose ingredient',
-                          softWrap: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Text(
+                  'Amounts per bun',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                if (_rows.isNotEmpty)
+                  Card(
+                    child: Column(
                       children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _rows[index].controller,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
+                        for (var index = 0; index < _rows.length; index++) ...[
+                          if (index > 0)
+                            Divider(
+                              height: 1,
+                              indent: 12,
+                              endIndent: 12,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.outlineVariant,
                             ),
-                            decoration: const InputDecoration(
-                              labelText: 'Quantity',
-                              suffixText: 'g per bread',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton(
-                          onPressed: () => setState(() {
-                            _rows.removeAt(index).controller.dispose();
-                          }),
-                          tooltip: 'Remove ingredient',
-                          icon: const Icon(Icons.remove_circle_outline),
-                        ),
+                          _ingredientRow(_rows[index]),
+                        ],
                       ],
                     ),
-                  ],
+                  ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () =>
+                      setState(() => _rows.add(_RecipeRow(null, ''))),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add ingredient'),
                 ),
-              ),
+              ],
             ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: () => setState(() => _rows.add(_RecipeRow(null, ''))),
-            icon: const Icon(Icons.add),
-            label: const Text('Add ingredient'),
           ),
-          const SizedBox(height: 24),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: FilledButton(
+              onPressed: _save,
+              child: const Text('Save recipe'),
+            ),
+          ),
         ],
-      ),
-    ),
-    bottomNavigationBar: SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: FilledButton(onPressed: _save, child: const Text('Save recipe')),
       ),
     ),
   );

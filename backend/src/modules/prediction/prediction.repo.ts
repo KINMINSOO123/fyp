@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "../../config/supabase.js";
 import { AppError } from "../../shared/AppError.js";
 import type { PredictionResultDto } from "./fast-api-ml.client.js";
+import type { PreviewProductionRow } from "./preview-production.js";
 import type {
   CalendarEventType, WeatherCondition,
 } from "./prediction-context.js";
@@ -122,6 +123,20 @@ export class PredictionRepo {
       featureVersion: row.feature_version, targetDefinition: row.target_definition }));
   }
 
+  async listCompletedPosDates(from: string, through: string): Promise<string[]> {
+    // POS writes daily_results for the entire run in one transaction.
+    const dates = new Set<string>();
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabaseAdmin.from("daily_results")
+        .select("result_date").gte("result_date", from).lte("result_date", through)
+        .order("id").range(offset, offset + pageSize - 1);
+      if (error || !data) throw new Error("Unable to check POS completion.");
+      for (const row of data) dates.add(row.result_date);
+      if (data.length < pageSize) return [...dates];
+    }
+  }
+
   async listObservedSimulationWeather(dates: string[]) {
     const { data, error } = await supabaseAdmin.from("daily_results")
       .select("result_date, simulation_snapshot")
@@ -131,35 +146,76 @@ export class PredictionRepo {
     return data;
   }
 
+  async listPreviewProduction(historyStart: string, today: string, starts: string, ends: string) {
+    const confirmed: PreviewProductionRow[] = [];
+    const recent: PreviewProductionRow[] = [];
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const last = offset + pageSize - 1;
+      const [plans, actual] = await Promise.all([
+        supabaseAdmin.from("production_decisions")
+          .select("bread_category_id,target_date,final_selected_qty")
+          .gte("target_date", starts).lte("target_date", ends)
+          .order("id").range(offset, last),
+        supabaseAdmin.from("daily_production")
+          .select("bread_category_id,production_date,actual_produced")
+          .gte("production_date", historyStart).lte("production_date", today)
+          .order("production_date").order("id").range(offset, last),
+      ]);
+      if (plans.error || actual.error || !plans.data || !actual.data) {
+        throw new Error("Unable to load forecast production estimates.");
+      }
+      confirmed.push(...plans.data.map(row => ({
+        categoryId: row.bread_category_id, date: row.target_date, units: row.final_selected_qty,
+      })));
+      recent.push(...actual.data.map(row => ({
+        categoryId: row.bread_category_id, date: row.production_date, units: row.actual_produced,
+      })));
+      if (plans.data.length < pageSize && actual.data.length < pageSize) {
+        return { confirmed, recent };
+      }
+    }
+  }
+
   async getContextData(targetDate: string): Promise<PredictionContextData> {
+    const [context] = await this.getPreviewContextData([targetDate]);
+    return context!;
+  }
+
+  async getPreviewContextData(dates: string[]): Promise<PredictionContextData[]> {
     const [settings, weather, events] = await Promise.all([
       supabaseAdmin.from("system_settings")
         .select("setting_key, setting_value")
         .in("setting_key", ["prediction.low_confidence_threshold",
           "prediction.context_rules"]),
       supabaseAdmin.from("weather_records")
-        .select("id, condition").eq("weather_date", targetDate).maybeSingle(),
+        .select("id, weather_date, condition").in("weather_date", dates),
       supabaseAdmin.from("calendar_events")
-        .select("id, event_type").eq("event_date", targetDate)
+        .select("id, event_date, event_type").in("event_date", dates)
         .eq("is_current", true)
         .order("id", { ascending: true }),
     ]);
     if (settings.error || weather.error || events.error ||
-        !settings.data || !events.data) {
+        !settings.data || !weather.data || !events.data) {
       throw new Error("Unable to load prediction context.");
     }
     const byKey = new Map(settings.data.map((row) =>
       [row.setting_key, row.setting_value]));
-    return {
+    const weatherByDate = new Map(weather.data.map(row => [row.weather_date, {
+      id: row.id, condition: row.condition as WeatherCondition,
+    }]));
+    const eventsByDate = new Map<string, PredictionContextData["calendarEvents"]>();
+    for (const row of events.data) {
+      const daily = eventsByDate.get(row.event_date) ?? [];
+      daily.push({ id: row.id, eventType: row.event_type as CalendarEventType });
+      eventsByDate.set(row.event_date, daily);
+    }
+    return dates.map(date => ({
       confidenceThreshold: byKey.get("prediction.low_confidence_threshold"),
       rules: byKey.get("prediction.context_rules"),
-      weather: weather.data ? {
-        id: weather.data.id,
-        condition: weather.data.condition as WeatherCondition,
-      } : null,
-      calendarEvents: events.data.map((row) => ({ id: row.id,
-        eventType: row.event_type as CalendarEventType })),
-    };
+      weather: weatherByDate.get(date) ?? null,
+      calendarEvents: eventsByDate.get(date) ?? [],
+    }));
   }
 
   async hasPredictionForDate(targetDate: string): Promise<boolean> {

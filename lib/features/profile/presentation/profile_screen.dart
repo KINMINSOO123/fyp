@@ -1,7 +1,12 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../../auth/application/session_controller.dart';
+import '../../inventory/presentation/category_photo_picker.dart';
 import '../domain/user_profile.dart';
+import 'profile_avatar.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({required this.sessionController, super.key});
@@ -16,6 +21,40 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   final _nameFocus = FocusNode();
+  Uint8List? _preview;
+  bool _removePhoto = false;
+  bool _choosingPhoto = false;
+  bool get _photoChanged => _preview != null || _removePhoto;
+
+  bool _showPhotoActions = false;
+
+  Future<void> _choosePhoto() async {
+    if (_choosingPhoto || widget.sessionController.isUpdatingProfile) return;
+    setState(() => _choosingPhoto = true);
+    try {
+      final photo = await pickCategoryPhoto();
+      if (mounted && photo != null) {
+        setState(() {
+          _showPhotoActions = false;
+          _preview = photo;
+          _removePhoto = false;
+        });
+      }
+    } catch (error) {
+      debugPrint('Profile photo preparation failed: ${error.runtimeType}');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not prepare this photo. Try a JPG or PNG saved on your phone.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _choosingPhoto = false);
+    }
+  }
 
   @override
   void initState() {
@@ -36,7 +75,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final profile = widget.sessionController.profile;
     if (profile == null ||
         widget.sessionController.isUpdatingProfile ||
-        _nameController.text.trim() == profile.fullName.trim()) {
+        _choosingPhoto ||
+        (!_photoChanged &&
+            _nameController.text.trim() == profile.fullName.trim())) {
       return;
     }
     FocusScope.of(context).unfocus();
@@ -47,6 +88,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     final succeeded = await widget.sessionController.updateFullName(
       _nameController.text.trim(),
+      changePhoto: _photoChanged,
+      photoJpeg: _preview == null ? null : base64Encode(_preview!),
     );
 
     if (!mounted) {
@@ -59,6 +102,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
 
     if (succeeded) {
+      setState(() {
+        _preview = null;
+        _removePhoto = false;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Profile updated successfully.')),
       );
@@ -99,6 +146,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
         final isSaving = widget.sessionController.isUpdatingProfile;
         final hasChanges =
+            _photoChanged ||
             _nameController.text.trim() != profile.fullName.trim();
 
         return Scaffold(
@@ -111,6 +159,75 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    Center(
+                      child: IconButton(
+                        tooltip: 'Profile photo options',
+                        onPressed: isSaving || _choosingPhoto
+                            ? null
+                            : () {
+                                FocusScope.of(context).unfocus();
+                                setState(
+                                  () => _showPhotoActions = !_showPhotoActions,
+                                );
+                              },
+                        icon: ProfileAvatar(
+                          name: profile.fullName,
+                          photoUrl: profile.photoUrl,
+                          radius: 36,
+                        ),
+                      ),
+                    ),
+                    if (_showPhotoActions)
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 8,
+                        children: [
+                          TextButton.icon(
+                            onPressed: isSaving || _choosingPhoto
+                                ? null
+                                : _choosePhoto,
+                            icon: const Icon(Icons.photo_library_outlined),
+                            label: Text(
+                              _choosingPhoto
+                                  ? 'Opening gallery?'
+                                  : _preview != null ||
+                                        (profile.hasPhoto && !_removePhoto)
+                                  ? 'Change photo'
+                                  : 'Choose photo',
+                            ),
+                          ),
+                          if (_preview != null ||
+                              (profile.hasPhoto && !_removePhoto))
+                            TextButton(
+                              onPressed: isSaving || _choosingPhoto
+                                  ? null
+                                  : () => setState(() {
+                                      _preview = null;
+                                      _removePhoto = profile.hasPhoto;
+                                      _showPhotoActions = false;
+                                    }),
+                              child: const Text('Remove photo'),
+                            ),
+                        ],
+                      ),
+                    if (_preview case final photo?)
+                      Column(
+                        children: [
+                          const Text('New photo preview'),
+                          const SizedBox(height: 6),
+                          ProfileAvatar(
+                            name: profile.fullName,
+                            preview: photo,
+                            radius: 30,
+                          ),
+                        ],
+                      ),
+                    if (_removePhoto)
+                      const Text(
+                        'Photo will be removed when you save.',
+                        textAlign: TextAlign.center,
+                      ),
+                    const SizedBox(height: 12),
                     TextFormField(
                       controller: _nameController,
                       focusNode: _nameFocus,
@@ -189,7 +306,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ],
                     const SizedBox(height: 24),
                     FilledButton.icon(
-                      onPressed: isSaving || !hasChanges ? null : _save,
+                      onPressed: isSaving || _choosingPhoto || !hasChanges
+                          ? null
+                          : _save,
                       icon: isSaving
                           ? const SizedBox.square(
                               dimension: 18,

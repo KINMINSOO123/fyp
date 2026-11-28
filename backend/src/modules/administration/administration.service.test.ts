@@ -83,6 +83,12 @@ test("T-ADM-AUTO-02 [FR-ADM-04]: audit filters validate and use 50-row pages", a
   await assert.rejects(service.audit({ role: "SYSTEM_ADMINISTRATOR" }));
   await assert.rejects(service.audit({ from: "2026-11-10", to: "2026-11-09" }));
   assert.equal(calls.length, 1);
+  await service.audit({ fromUtc: "2026-11-25T16:00:00.000Z",
+    toExclusiveUtc: "2026-11-26T16:00:00.000Z", activityType: "charities" });
+  assert.equal(calls.at(-1), "audit:1:2026-11-26T16:00:00.000Z");
+  await assert.rejects(service.audit({ fromUtc: "2026-11-26T16:00:00.000Z",
+    toExclusiveUtc: "2026-11-26T16:00:00.000Z" }));
+  await assert.rejects(service.audit({ activityType: "invalid" }));
 });
 
 test("T-ADM-AUTO-03 [BR-UAM-02, FR-ADM-01, FR-ADM-04]: manager cannot view or update administration", async () => {

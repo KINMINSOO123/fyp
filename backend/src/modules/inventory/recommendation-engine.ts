@@ -34,6 +34,7 @@ export interface RecommendationEntry {
   confidence: number | null; lowConfidence: boolean;
   state: "UNCONFIRMED" | "CONFIRMED" | "PROCESSED";
   recommendedProduction: number | null; maxProducible: number | null;
+  limitingIngredientNames: string[];
   finalSelectedQty: number | null; selectedOption: string | null;
   decisionReason: string | null;
   ingredientRequirements: Array<{ ingredientId: string; ingredientName: string; gramsPerUnit: number; recommendedGrams: number | null }>;
@@ -145,10 +146,16 @@ export class RecommendationEngine {
       const state = decision?.processed ? "PROCESSED" : decision ? "CONFIRMED" : "UNCONFIRMED";
       let maxProducible: number | null = decision?.maxProducible ?? null;
       let recommendedProduction: number | null = decision?.recommendedProduction ?? null;
+      let limitingIngredientNames: string[] = [];
       if (!decision && shortages.length === 0) {
         maxProducible = Math.min(...recipe.map((row) =>
           Math.floor(Math.max(0, balance.get(row.ingredientId) ?? 0) / row.gramsMilli)));
         recommendedProduction = Math.min(prediction.predictedUnitsSold, maxProducible);
+        if (maxProducible === 0) {
+          limitingIngredientNames = recipe
+            .filter((row) => (balance.get(row.ingredientId) ?? 0) < row.gramsMilli)
+            .map((row) => ingredients.get(row.ingredientId)?.name ?? row.ingredientId);
+        }
         for (const row of recipe) {
           balance.set(row.ingredientId,
             (balance.get(row.ingredientId) ?? 0) - row.gramsMilli * recommendedProduction);
@@ -160,7 +167,7 @@ export class RecommendationEngine {
         predictionMode: prediction.predictionMode,
         confidence: prediction.confidence, lowConfidence: prediction.lowConfidence,
         state,
-        recommendedProduction, maxProducible,
+        recommendedProduction, maxProducible, limitingIngredientNames,
         finalSelectedQty: decision?.finalSelectedQty ?? null,
         selectedOption: decision?.selectedOption ?? null,
         decisionReason: decision?.decisionReason ?? null,

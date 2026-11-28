@@ -162,6 +162,8 @@ export interface TrainingCategory {
   name: string;
   displayOrder: number;
   eligibleHistoryDays?: number;
+  trainingEligible?: boolean;
+  trainingBlocker?: string | null;
   historyStart?: string | null;
   historyEnd?: string | null;
   fitStart?: string | null;

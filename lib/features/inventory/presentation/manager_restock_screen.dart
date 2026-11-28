@@ -1,28 +1,20 @@
-import 'dart:math';
 import 'package:flutter/material.dart';
 import '../../../core/network/api_exception.dart';
 import '../../../core/theme/bakery_widgets.dart';
 import '../data/inventory_admin_service.dart';
-
-String _receiptKey() {
-  final random = Random.secure();
-  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  final hex = bytes.map((n) => n.toRadixString(16).padLeft(2, '0')).join();
-  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
-      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
-}
+import 'receipt_form_defaults.dart';
 
 class ManagerRestockScreen extends StatefulWidget {
   const ManagerRestockScreen({
     this.ingredientId,
     this.suggestedGrams,
+    this.today,
     this.gateway,
     super.key,
   });
   final String? ingredientId;
   final num? suggestedGrams;
+  final String? today;
   final InventoryAdminGateway? gateway;
   @override
   State<ManagerRestockScreen> createState() => _ManagerRestockScreenState();
@@ -34,7 +26,8 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
   final _cost = TextEditingController();
   final _received = TextEditingController();
   final _expiry = TextEditingController();
-  final _source = TextEditingController();
+  final _source = TextEditingController(text: 'NSK');
+  bool _expiryEdited = false;
   late String _key;
   List<Map<String, dynamic>> _ingredients = [];
   String? _ingredientId;
@@ -46,10 +39,11 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
   void initState() {
     super.initState();
     _gateway = widget.gateway ?? InventoryAdminService();
-    _key = _receiptKey();
-    _received.text = DateTime.now().toIso8601String().substring(0, 10);
+    _key = newBatchReceiptKey();
+    _received.text = widget.today ?? receiptDateText(DateTime.now());
+    _expiry.text = suggestReceiptExpiry(DateTime.parse(_received.text));
     if (widget.suggestedGrams != null) {
-      _quantity.text = widget.suggestedGrams!.toStringAsFixed(3);
+      _quantity.text = receiptQuantityText(widget.suggestedGrams!);
     }
     _load();
   }
@@ -64,6 +58,8 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
           _ingredientId = active.any((row) => row['id'] == widget.ingredientId)
               ? widget.ingredientId
               : active.firstOrNull?['id'] as String?;
+          if (_ingredientId != widget.ingredientId) _quantity.clear();
+          _prefillCost();
           _loading = false;
         });
       }
@@ -77,6 +73,12 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
         });
       }
     }
+  }
+
+  void _prefillCost() {
+    _cost.text = receiptCostText(
+      _ingredients.where((row) => row['id'] == _ingredientId).firstOrNull,
+    );
   }
 
   @override
@@ -137,9 +139,7 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const BakeryNotice(
-            'Record stock only after it arrives. Production stays unconfirmed.',
-          ),
+          const BakeryNotice(receiptPackageReminder),
           const SizedBox(height: 12),
           if (_loading) const LinearProgressIndicator(),
           if (_error != null)
@@ -167,7 +167,16 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
                   .toList(),
               onChanged: _saving
                   ? null
-                  : (value) => setState(() => _ingredientId = value),
+                  : (value) => setState(() {
+                      if (value == _ingredientId) return;
+                      _ingredientId = value;
+                      _quantity.text =
+                          value == widget.ingredientId &&
+                              widget.suggestedGrams != null
+                          ? receiptQuantityText(widget.suggestedGrams!)
+                          : '';
+                      _prefillCost();
+                    }),
             ),
           const SizedBox(height: 10),
           TextField(
@@ -186,6 +195,12 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
           const SizedBox(height: 10),
           TextField(
             controller: _received,
+            onChanged: (value) {
+              final date = parseReceiptDate(value.trim());
+              if (date != null && !_expiryEdited) {
+                _expiry.text = suggestReceiptExpiry(date);
+              }
+            },
             decoration: const InputDecoration(
               labelText: 'Received date (YYYY-MM-DD)',
             ),
@@ -193,6 +208,7 @@ class _ManagerRestockScreenState extends State<ManagerRestockScreen> {
           const SizedBox(height: 10),
           TextField(
             controller: _expiry,
+            onChanged: (_) => _expiryEdited = true,
             decoration: const InputDecoration(
               labelText: 'Expiry date (YYYY-MM-DD)',
             ),

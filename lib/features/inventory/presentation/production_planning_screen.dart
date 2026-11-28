@@ -6,10 +6,13 @@ import '../../../core/theme/bakery_widgets.dart';
 import '../../prediction/data/prediction_service.dart';
 import '../data/recommendation_service.dart';
 import '../data/restock_service.dart';
+import 'bulk_restock_screen.dart';
 import 'manager_restock_screen.dart';
 import '../domain/recommendation_plan.dart';
 
 enum _PlanFilter { all, unconfirmed, confirmed }
+
+enum _PlanReviewAction { confirm, restock }
 
 class ProductionPlanningScreen extends StatefulWidget {
   const ProductionPlanningScreen({
@@ -168,6 +171,7 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
             ManagerRestockScreen(
               ingredientId: shortage['ingredientId'] as String,
               suggestedGrams: shortage['additionalGrams'] as num,
+              today: _todayDate,
             ),
       ),
     );
@@ -181,6 +185,33 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
             ),
           ),
         );
+      }
+    }
+  }
+
+  Future<void> _recordMultipleBatches(
+    List<Map<String, dynamic>> shortages,
+  ) async {
+    final today = _todayDate;
+    if (_busy || !_editable || today == null) return;
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => BulkRestockScreen(
+          today: today,
+          neededGrams: {
+            for (final shortage in shortages)
+              shortage['ingredientId'] as String:
+                  shortage['additionalGrams'] as num,
+          },
+        ),
+      ),
+    );
+    if (saved == true && mounted) {
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Batches recorded.')));
       }
     }
   }
@@ -210,37 +241,250 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
                   'Additional stock for desired production across all categories.',
                 ),
                 const SizedBox(height: 8),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: shortages.length,
-                    itemBuilder: (context, index) {
-                      final shortage = shortages[index];
-                      return ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text('${shortage['ingredientName']}'),
-                        subtitle: Text(
-                          '${_grams(shortage['additionalGrams'] as num)} g additional',
-                        ),
-                        trailing: !_editable || _busy
-                            ? null
-                            : TextButton(
-                                onPressed: () async {
-                                  Navigator.pop(sheetContext);
-                                  await _restockIngredient(shortage);
-                                },
-                                child: const Text('Restock'),
-                              ),
-                      );
+                if (_editable &&
+                    !_busy &&
+                    _todayDate != null &&
+                    shortages.isNotEmpty)
+                  FilledButton.icon(
+                    onPressed: () {
+                      Navigator.pop(sheetContext);
+                      _recordMultipleBatches(shortages);
                     },
+                    icon: const Icon(Icons.playlist_add),
+                    label: const Text('Record multiple batches'),
                   ),
-                ),
+                if (shortages.isEmpty)
+                  Text(
+                    _restockError ??
+                        'No additional stock amounts are available.',
+                  )
+                else
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: shortages.length,
+                      itemBuilder: (context, index) {
+                        final shortage = shortages[index];
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text('${shortage['ingredientName']}'),
+                          subtitle: Text(
+                            '${_grams(shortage['additionalGrams'] as num)} g additional',
+                          ),
+                          trailing: !_editable || _busy
+                              ? null
+                              : TextButton(
+                                  onPressed: () async {
+                                    Navigator.pop(sheetContext);
+                                    await _restockIngredient(shortage);
+                                  },
+                                  child: const Text('Restock'),
+                                ),
+                        );
+                      },
+                    ),
+                  ),
               ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  Future<void> _confirmReady(RecommendationPlan plan) async {
+    if (_busy || _loading || !_editable || plan.hasShortage) return;
+    final pending = plan.entries.where(
+      (entry) => entry.state == PlanningState.unconfirmed,
+    );
+    final ready = pending.where((entry) => entry.bulkReady).toList();
+    final review = pending.where((entry) => !entry.bulkReady);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final groups = <String, List<RecommendationEntry>>{};
+      var hasStockBlocker = false;
+      for (final entry in review) {
+        final quantity = entry.recommendedProduction;
+        final stockLimited =
+            quantity != null && quantity < entry.predictedUnitsSold;
+        hasStockBlocker |= stockLimited;
+        final blockers =
+            entry.limitingIngredientNames.isNotEmpty && stockLimited
+            ? entry.limitingIngredientNames.map(
+                (name) => 'Not enough ${name.toLowerCase()}',
+              )
+            : [
+                if (quantity == null)
+                  'Recommendation unavailable'
+                else if (stockLimited)
+                  'Limited ingredient stock'
+                else
+                  'Zero units forecast',
+              ];
+        for (final blocker in blockers) {
+          (groups[blocker] ??= []).add(entry);
+        }
+      }
+      final action = await showDialog<_PlanReviewAction>(
+        context: context,
+        builder: (dialogContext) {
+          final theme = Theme.of(dialogContext);
+          final heading = theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.bold,
+          );
+          return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 20,
+            ),
+            titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+            contentPadding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+            title: Text(
+              'Review production plan',
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            content: SizedBox(
+              width: 460,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        Chip(
+                          label: Text(
+                            '${ready.length} ready',
+                            style: theme.textTheme.labelMedium,
+                          ),
+                          backgroundColor: BakeryColors.success.withValues(
+                            alpha: 0.10,
+                          ),
+                        ),
+                        Chip(
+                          label: Text(
+                            '${review.length} need review',
+                            style: theme.textTheme.labelMedium,
+                          ),
+                          backgroundColor: BakeryColors.accent.withValues(
+                            alpha: 0.17,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (ready.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Text('Ready to confirm', style: heading),
+                      for (final entry in ready)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  entry.breadCategoryName,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Text(
+                                '${entry.recommendedProduction} units',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                    if (groups.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Text('Needs review', style: heading),
+                      for (final group in groups.entries) ...[
+                        const SizedBox(height: 10),
+                        Text(group.key, style: heading),
+                        for (final entry in group.value)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              entry.breadCategoryName,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                      ],
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Close'),
+              ),
+              if (hasStockBlocker)
+                ready.isEmpty
+                    ? FilledButton(
+                        onPressed: () => Navigator.pop(
+                          dialogContext,
+                          _PlanReviewAction.restock,
+                        ),
+                        child: const Text('View ingredients to restock'),
+                      )
+                    : TextButton(
+                        onPressed: () => Navigator.pop(
+                          dialogContext,
+                          _PlanReviewAction.restock,
+                        ),
+                        child: const Text('View ingredients to restock'),
+                      ),
+              if (ready.isNotEmpty)
+                FilledButton(
+                  onPressed: () =>
+                      Navigator.pop(dialogContext, _PlanReviewAction.confirm),
+                  child: Text(
+                    'Confirm ${ready.length} ${ready.length == 1 ? 'category' : 'categories'}',
+                  ),
+                ),
+            ],
+          );
+        },
+      );
+      if (!mounted || action == null) return;
+      if (action == _PlanReviewAction.restock) {
+        setState(() => _busy = false);
+        await _showRestockDetails();
+        return;
+      }
+      await _gateway.confirmBulk(plan.targetDate, {
+        for (final entry in ready)
+          entry.predictionId: entry.recommendedProduction!,
+      });
+      if (!mounted) return;
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Confirmed ${ready.length} categories.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error is ApiException
+              ? error.message
+              : 'Unable to confirm the selected plans. Refresh to check their status.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _edit(RecommendationEntry entry) async {
@@ -335,9 +579,10 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
                       children: [
                         Text(
                           'Production date',
-                          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurface,
-                          ),
+                          style: Theme.of(context).textTheme.labelLarge
+                              ?.copyWith(
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
                         ),
                         Text(
                           _date ?? (_loading ? 'Loading...' : 'Unavailable'),
@@ -388,6 +633,21 @@ class _ProductionPlanningScreenState extends State<ProductionPlanningScreen> {
                 if (completed)
                   const BakeryNotice(
                     'Production completed. Plans are read-only.',
+                  ),
+                if (_editable &&
+                    !plan.hasShortage &&
+                    entries.any(
+                      (entry) => entry.state == PlanningState.unconfirmed,
+                    ))
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      onPressed: _busy || _loading
+                          ? null
+                          : () => _confirmReady(plan),
+                      icon: const Icon(Icons.checklist),
+                      label: const Text('Review bulk confirmation'),
+                    ),
                   ),
                 if (plan.hasShortage) ...[
                   const SizedBox(height: 8),
@@ -674,6 +934,12 @@ class _PlanCard extends StatelessWidget {
                   'Stock shortage affects this date; confirmation paused.',
                 ),
               ),
+            if (!confirmed && !processed)
+              if (entry.zeroRecommendationReason case final reason?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(reason),
+                ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               shape: const Border(
@@ -694,8 +960,8 @@ class _PlanCard extends StatelessWidget {
                         : '${entry.lowConfidence ? 'Low Confidence' : 'Model agreement'}: '
                               '${entry.confidence!.toStringAsFixed(1)}%',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
                 Row(
@@ -729,6 +995,7 @@ class _PlanCard extends StatelessWidget {
               Align(
                 alignment: Alignment.centerRight,
                 child: OutlinedButton(
+                  key: ValueKey(entry.predictionId),
                   onPressed: onEdit,
                   child: Text(
                     confirmed ? 'Revise Decision' : 'Confirm Production',
@@ -834,6 +1101,8 @@ class _DecisionEditorState extends State<_DecisionEditor> {
             'Current recommendation: ${widget.entry.recommendedProduction} units',
             style: Theme.of(context).textTheme.bodyLarge,
           ),
+          if (widget.entry.zeroRecommendationReason case final reason?)
+            Text(reason),
           Text(
             'Sequential maximum: ${widget.entry.maxProducible} units',
             style: Theme.of(context).textTheme.bodyLarge,
@@ -889,7 +1158,12 @@ class _DecisionEditorState extends State<_DecisionEditor> {
             key: const Key('save-production-decision'),
             onPressed: _saving ? null : _save,
             child: Text(
-              widget.revising ? 'Save Revision' : 'Confirm Production',
+              _option == 'ACCEPT_RECOMMENDATION' &&
+                      widget.entry.recommendedProduction == 0
+                  ? 'Confirm 0 units'
+                  : widget.revising
+                  ? 'Save Revision'
+                  : 'Confirm Production',
             ),
           ),
         ],

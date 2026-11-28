@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "../../config/supabase.js";
 import { AppError } from "../../shared/AppError.js";
 import type { PlanningInput, PlanningDecision } from "./recommendation-engine.js";
+import type { BulkSelection } from "./recommendation.service.js";
 
 function number(value: unknown, field: string): number {
   const parsed = Number(value);
@@ -11,6 +12,23 @@ function number(value: unknown, field: string): number {
 }
 
 export class RecommendationRepo {
+  async confirmBulk(actorUserId: string, date: string, selections: BulkSelection[]): Promise<void> {
+    const { error } = await supabaseAdmin.rpc("confirm_production_batch_with_audit", {
+      p_actor_user_id: actorUserId,
+      p_date: date,
+      p_selections: selections,
+    });
+    if (!error) return;
+    if (error.code === "42501") throw new AppError(403, "FORBIDDEN", "Bakery Manager permission is required.");
+    if (error.code === "P0001") throw new AppError(409, "PLAN_SHORTAGE", error.message);
+    if (error.code === "22023" || error.code === "P0002") {
+      throw new AppError(409, "PLAN_CHANGED", error.message);
+    }
+    if (error.code === "PGRST202") throw new AppError(503, "PLANNING_SCHEMA_NOT_READY",
+      "The bulk production confirmation migration is not available.");
+    throw new Error("Unable to confirm production.");
+  }
+
   async loadByPredictionId(predictionId: string): Promise<PlanningInput> {
     const { data, error } = await supabaseAdmin.from("daily_predictions")
       .select("target_date").eq("id", predictionId).maybeSingle();

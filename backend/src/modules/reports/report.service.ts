@@ -45,7 +45,8 @@ export type Report = {
 type DataRepo = Pick<ReportRepo, "getBakeryTimezone" | "list" | "categories" |
   "completedDonations" | "disposalReasonsByResult" | "todayAllocationEligibility"> &
   Partial<Pick<ReportRepo, "disposalByReason" | "historyBefore" |
-    "validDemandModelResults" | "accuracyRows" | "listRecordPage">>;
+    "validDemandModelResults" | "accuracyRows" | "listRecordPage" |
+    "homeStockSummary" | "homeHistory" | "disposalEvidence">>;
 
 const reasonLabels: Record<string, string> = {
   OVERPRODUCTION: "Overproduction", EXPIRED: "Expired",
@@ -187,6 +188,25 @@ export class ReportService {
     ).ReportRepo();
   }
 
+  async homeStock(date: unknown) {
+    const repo = await this.repo();
+    const today = bakeryDate(this.now(), await repo.getBakeryTimezone());
+    if (date !== today) throw new AppError(409, "BAKERY_DATE_CHANGED", "Refresh the bakery date.");
+    if (!repo.homeStockSummary) throw new AppError(503, "HOME_STOCK_UNAVAILABLE", "Stock summaries are unavailable.");
+    return repo.homeStockSummary(today, isoDate(dateMs(today) + 3 * 86_400_000));
+  }
+
+  async homeHistory(date: unknown) {
+    if (typeof date !== "string" || !isCalendarDate(date)) {
+      throw new AppError(400, "VALIDATION_ERROR", "A valid history date is required.");
+    }
+    const repo = await this.repo();
+    const today = bakeryDate(this.now(), await repo.getBakeryTimezone());
+    if (date !== today) throw new AppError(409, "BAKERY_DATE_CHANGED", "Refresh the bakery date.");
+    if (!repo.homeHistory) throw new AppError(503, "HOME_HISTORY_UNAVAILABLE", "Chart history is unavailable.");
+    return repo.homeHistory(today, isoDate(dateMs(today) - 365 * 86_400_000));
+  }
+
   async predictionAccuracy(raw: unknown, fullHistory: boolean) {
     const repo = await this.repo();
     const today = bakeryDate(this.now(), await repo.getBakeryTimezone());
@@ -252,6 +272,19 @@ export class ReportService {
           report.totals.wasted) throw new Error("Disposal reason totals do not reconcile.");
     }
     return report;
+  }
+
+  async disposalEvidence(raw: Record<string, unknown>) {
+    const { reason, ...query } = raw;
+    if (reason !== "DAMAGED" && reason !== "EXPIRED") {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid disposal evidence reason.");
+    }
+    const repo = await this.repo();
+    const today = bakeryDate(this.now(), await repo.getBakeryTimezone());
+    const filters = parseFilters(query, today);
+    if (!repo.disposalEvidence) throw new AppError(503, "DISPOSAL_EVIDENCE_UNAVAILABLE",
+      "Couldn’t load disposal evidence.");
+    return repo.disposalEvidence(filters.fromDate, filters.toDate, filters.breadCategoryId, reason);
   }
 
   async dailyRecords(raw: Record<string, unknown>) {

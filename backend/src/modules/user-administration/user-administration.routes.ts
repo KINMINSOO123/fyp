@@ -7,5 +7,4 @@ const controller = new UserAdministrationController();
 userAdministrationRouter.get("/", controller.listUsers);
 userAdministrationRouter.post("/", controller.createUser);
 userAdministrationRouter.patch("/:userId", controller.updateUser);
-
 export default userAdministrationRouter;

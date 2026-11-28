@@ -20,9 +20,9 @@ class _Gateway implements LeftoverGateway {
       LeftoverRow(
         dailyResultId: 'result-1',
         breadCategoryName: 'Mexican Coffee Bun',
-        leftover: 12,
+        leftover: 13,
         donated: 12 - remaining,
-        wasted: 0,
+        wasted: 1,
         remainingUnallocated: remaining,
       ),
       const LeftoverRow(
@@ -47,7 +47,7 @@ class _Gateway implements LeftoverGateway {
   ];
 
   @override
-  Future<List<DonationRow>> donations(String date) async => [
+  Future<List<DonationRow>> donations(String date, {int page = 1}) async => [
     const DonationRow(
       id: 'legacy',
       charityPartnerName: 'Community Kitchen',
@@ -57,7 +57,14 @@ class _Gateway implements LeftoverGateway {
   ];
 
   @override
-  Future<List<WasteRow>> waste(String date) async => [];
+  Future<List<WasteRow>> waste(String date, {int page = 1}) async => [
+    const WasteRow(
+      dailyResultId: 'result-1',
+      quantity: 1,
+      reason: 'Expired',
+      notes: 'Package note',
+    ),
+  ];
 
   @override
   Future<void> donate(
@@ -89,14 +96,19 @@ class _Gateway implements LeftoverGateway {
 }
 
 void main() {
-  testWidgets('past-day bread is history, never offered for allocation',
-      (tester) async {
+  testWidgets('past-day bread is history, never offered for allocation', (
+    tester,
+  ) async {
     final gateway = _Gateway();
-    await tester.pumpWidget(MaterialApp(home: LeftoverManagementScreen(
-      role: UserRole.bakeryManager,
-      gateway: gateway,
-      initialDate: '2026-11-16',
-    )));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LeftoverManagementScreen(
+          role: UserRole.bakeryManager,
+          gateway: gateway,
+          initialDate: '2026-11-16',
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.text('Unallocated (historical)'), findsOneWidget);
     expect(find.textContaining('Bread is no longer available'), findsOneWidget);
@@ -207,12 +219,21 @@ void main() {
       await tester.tap(find.text('Clear filters'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
-        find.text('Donation history'),
-        200,
+        find.text('History'),
+        -200,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('Donation history'));
+      await tester.tap(find.text('History'));
       await tester.pumpAndSettle();
+      expect(find.text('Donations \u00b7 0 units'), findsOneWidget);
+      expect(find.text('Disposals \u00b7 1 unit'), findsOneWidget);
+      expect(find.widgetWithText(Chip, 'Pending'), findsOneWidget);
+      expect(find.text('To allocate'), findsNothing);
+      expect(find.text('Package note'), findsNothing);
+      await tester.ensureVisible(find.text('View note'));
+      await tester.tap(find.text('View note'));
+      await tester.pumpAndSettle();
+      expect(find.text('Package note'), findsOneWidget);
       await tester.ensureVisible(find.text('Confirm handover').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Confirm handover').first);

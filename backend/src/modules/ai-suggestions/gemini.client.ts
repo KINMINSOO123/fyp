@@ -18,7 +18,7 @@ const responseJsonSchema = {
 };
 
 export class GeminiClient {
-  async generate(prompt: string): Promise<unknown> {
+  async generate(prompt: string, photoJpeg?: string): Promise<unknown> {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     const model = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
     if (!apiKey) throw new AppError(503, "AI_NOT_CONFIGURED",
@@ -28,7 +28,11 @@ export class GeminiClient {
     try {
       const client = new GoogleGenAI({ apiKey });
       const response = await client.models.generateContent({
-        model, contents: prompt,
+        model,
+        contents: photoJpeg === undefined ? prompt : [{
+          role: "user",
+          parts: [{ text: prompt }, { inlineData: { mimeType: "image/jpeg", data: photoJpeg } }],
+        }],
         config: { responseMimeType: "application/json", responseJsonSchema,
           maxOutputTokens: 1600, temperature: 0.6,
           httpOptions: { timeout: 20000 } },

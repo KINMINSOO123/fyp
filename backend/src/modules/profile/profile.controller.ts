@@ -5,7 +5,7 @@ import { ProfileService } from "./profile.service.js";
 export class ProfileController {
   private readonly profileService = new ProfileService();
   
-  getMe: RequestHandler = (req, res): void => {
+  getMe: RequestHandler = async (req, res): Promise<void> => {
     const profile = req.auth;
 
     if (!profile) {
@@ -22,6 +22,7 @@ export class ProfileController {
         fullName: profile.fullName,
         role: profile.role,
         accountStatus: profile.accountStatus,
+        ...await this.profileService.photo(profile.userId),
       },
     });
   };
@@ -43,7 +44,7 @@ export class ProfileController {
     );
 
     res.json({
-      data: updatedProfile,
+      data: { ...updatedProfile, ...await this.profileService.photo(profile.userId) },
     });
   }
 }

@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fyp/features/administration/data/ai_suggestions_service.dart';
 import 'package:fyp/features/administration/presentation/ai_review_screen.dart';
+import 'package:image/image.dart' as image;
 
 class _ReviewGateway implements AiReviewGateway {
   Map<String, dynamic>? saved;
@@ -35,7 +38,75 @@ class _LongNameGateway extends _ReviewGateway {
   };
 }
 
+class _RetryPhotoGateway extends _ReviewGateway {
+  final attempts = <Map<String, dynamic>>[];
+
+  @override
+  Future<void> create(Map<String, dynamic> payload) async {
+    attempts.add(payload);
+    if (attempts.length == 1) throw StateError('Connection dropped');
+    await super.create(payload);
+  }
+}
+
 void main() {
+  testWidgets('photo and edits survive an unsuccessful save and reuse its ID', (
+    tester,
+  ) async {
+    final gateway = _RetryPhotoGateway();
+    final photo = image.encodeJpg(image.Image(width: 8, height: 8));
+    const draft = AiBreadSuggestion(
+      name: 'Pandan Bun',
+      description: 'Soft bun',
+      reason: 'Fits the bakery',
+      recipe: [
+        AiRecipeIngredient(
+          name: 'Flour',
+          gramsPerBread: 65,
+          availability: 'AVAILABLE',
+          availableGrams: 500,
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => AiReviewScreen(
+                  draft: draft,
+                  photo: photo,
+                  reviewService: gateway,
+                ),
+              ),
+            ),
+            child: const Text('Open review'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open review'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Edited Bun',
+    );
+    await tester.tap(find.text('Save bread'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm and add'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('Edited Bun'), findsOneWidget);
+    await tester.tap(find.text('Try saving again'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm and add'));
+    await tester.pumpAndSettle();
+    expect(gateway.attempts, hasLength(2));
+    expect(gateway.attempts.last, gateway.attempts.first);
+    expect(base64Decode(gateway.saved!['photoJpeg'] as String), photo);
+  });
+
   testWidgets(
     'compact ingredient keeps edits after undo on a narrow keyboard layout',
     (tester) async {

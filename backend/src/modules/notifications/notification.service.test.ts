@@ -90,6 +90,7 @@ test("T-ALT-AUTO-02 [FR-ALT-01]: manual inventory scan distinguishes low stock a
 
 test("T-ALT-AUTO-03 [BR-ALT-01, FR-ALT-04]: per-recipient push gates and delivery evidence", async () => {
   const history: string[] = [];
+  const savedUsers = new Set<string>();
   const events = new NotificationEventService({
     async recipients(_type, roles) {
       assert.deepEqual(roles, ["BAKERY_MANAGER", "SYSTEM_ADMINISTRATOR"]);
@@ -99,7 +100,10 @@ test("T-ALT-AUTO-03 [BR-ALT-01, FR-ALT-04]: per-recipient push gates and deliver
         { userId: "c", inAppEnabled: false, pushEnabled: true },
       ];
     },
-    async insert(user) { history.push(`insert:${user}`);
+    async insert(user) {
+      if (savedUsers.has(user)) return { id: `note-${user}`, created: false };
+      savedUsers.add(user);
+      history.push(`insert:${user}`);
       return { id: `note-${user}`, created: true }; },
     async tokens(user) { return [{ id: `token-${user}`, token: user }]; },
     async skip(id, reason) { history.push(`skip:${id}:${reason}`); },
@@ -108,15 +112,20 @@ test("T-ALT-AUTO-03 [BR-ALT-01, FR-ALT-04]: per-recipient push gates and deliver
     async submitted(id, provider) { history.push(`submitted:${id}:${provider}`); },
     async failed(id, reason) { history.push(`failed:${id}:${reason}`); },
     async deactivateToken(id, user) { history.push(`deactivate:${id}:${user}`); },
-  }, { async send(token) {
+  }, { async send(token, _title, _message, notificationId, recipientUserId) {
+    assert.equal(notificationId, `note-${token}`);
+    assert.equal(recipientUserId, token);
     if (token === "c") throw new Error("FCM_UNREGISTERED");
     return { providerMessageId: `provider-${token}` };
   } });
-  await events.publish({ type: "LOW_STOCK", severity: "WARNING",
-    title: "Stock low", message: "Review flour", eventKey: "flour:50" });
+  const event = { type: "LOW_STOCK", severity: "WARNING",
+    title: "Stock low", message: "Review flour", eventKey: "flour:50" } as const;
+  await events.publish(event);
+  await events.publish(event);
   assert.ok(history.includes("skip:note-a:PUSH_NOT_OPTED_IN"));
   assert.ok(history.includes("submitted:delivery-token-b:provider-b"));
   assert.ok(history.includes("failed:delivery-token-c:FCM_UNREGISTERED"));
   assert.ok(history.includes("deactivate:token-c:c"));
   assert.equal(history.filter((item) => item.startsWith("insert:")).length, 3);
+  assert.equal(history.filter((item) => item.startsWith("pending:")).length, 2);
 });

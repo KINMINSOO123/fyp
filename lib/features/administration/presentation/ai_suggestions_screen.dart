@@ -1,14 +1,25 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_exception.dart';
 import '../../../core/theme/bakery_theme.dart';
 import '../../../core/theme/bakery_widgets.dart';
 import '../data/ai_suggestions_service.dart';
+import '../../inventory/presentation/category_photo_picker.dart';
 import 'ai_review_screen.dart';
 
 class AiSuggestionsScreen extends StatefulWidget {
-  const AiSuggestionsScreen({this.gateway, super.key});
+  const AiSuggestionsScreen({
+    this.gateway,
+    this.pickPhoto,
+    this.reviewService,
+    super.key,
+  });
   final AiSuggestionsGateway? gateway;
+  final Future<Uint8List?> Function()? pickPhoto;
+  final AiReviewGateway? reviewService;
 
   @override
   State<AiSuggestionsScreen> createState() => _AiSuggestionsScreenState();
@@ -18,6 +29,10 @@ class _AiSuggestionsScreenState extends State<AiSuggestionsScreen> {
   late final AiSuggestionsGateway _gateway;
   final _description = TextEditingController();
   bool _busy = false;
+  bool _picking = false;
+  bool _generationFailed = false;
+  Uint8List? _photo;
+  Uint8List? _draftPhoto;
   String? _error;
   List<AiBreadSuggestion>? _suggestions;
 
@@ -34,29 +49,71 @@ class _AiSuggestionsScreenState extends State<AiSuggestionsScreen> {
     super.dispose();
   }
 
+  Future<void> _selectPhoto() async {
+    if (_busy || _picking) return;
+    setState(() {
+      _picking = true;
+      _error = null;
+      _generationFailed = false;
+    });
+    try {
+      final photo = await pickCategoryPhoto(pickBytes: widget.pickPhoto);
+      if (mounted && photo != null) setState(() => _replacePhoto(photo));
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Could not prepare this photo. Choose another photo.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  void _replacePhoto(Uint8List? photo) {
+    _photo = photo;
+    _draftPhoto = null;
+    _suggestions = null;
+    _error = null;
+    _generationFailed = false;
+  }
+
   Future<void> _generate() async {
-    if (_busy) return;
+    if (_busy || _picking) return;
     final description = _description.text.trim();
-    if (description.length < 10 || description.length > 500) {
-      setState(() => _error = 'Describe the bread in 10 to 500 characters.');
+    final photo = _photo;
+    if (photo == null && description.length < 10) {
+      setState(
+        () => _error =
+            'Add a bread photo or describe the bread in at least 10 characters.',
+      );
       return;
     }
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
       _error = null;
-      _suggestions = null;
+      _generationFailed = false;
     });
     try {
-      final suggestions = await _gateway.generate(description);
-      if (mounted) setState(() => _suggestions = suggestions);
+      final suggestions = await _gateway.generate(
+        description,
+        photoJpeg: photo == null ? null : base64Encode(photo),
+      );
+      if (mounted) {
+        setState(() {
+          _suggestions = suggestions;
+          _draftPhoto = photo;
+        });
+      }
     } catch (error) {
       if (mounted) {
-        setState(
-          () => _error = error is ApiException
+        setState(() {
+          _generationFailed = true;
+          _error = error is ApiException
               ? error.message
-              : 'Unable to generate suggestions. Please retry.',
-        );
+              : 'Unable to generate suggestions. Please retry.';
+        });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -65,7 +122,13 @@ class _AiSuggestionsScreenState extends State<AiSuggestionsScreen> {
 
   Future<void> _review(AiBreadSuggestion suggestion) async {
     final created = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => AiReviewScreen(draft: suggestion)),
+      MaterialPageRoute(
+        builder: (_) => AiReviewScreen(
+          draft: suggestion,
+          photo: _draftPhoto,
+          reviewService: widget.reviewService,
+        ),
+      ),
     );
     if (created == true && mounted) {
       final current = _suggestions;
@@ -104,18 +167,57 @@ class _AiSuggestionsScreenState extends State<AiSuggestionsScreen> {
             maxLines: 5,
             maxLength: 500,
             decoration: const InputDecoration(
-              labelText: 'Describe the bread you want',
+              labelText: 'Bread description or notes',
               hintText: 'Suggest a bun similar to Coconut Bun.',
               alignLabelWithHint: true,
               border: OutlineInputBorder(),
             ),
             onSubmitted: (_) => _generate(),
           ),
+          if (_photo case final photo?)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.memory(
+                  photo,
+                  width: 96,
+                  height: 96,
+                  fit: BoxFit.cover,
+                  semanticLabel: 'Selected bread photo',
+                ),
+              ),
+            ),
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton.icon(
+                onPressed: _busy || _picking ? null : _selectPhoto,
+                icon: const Icon(Icons.photo_library_outlined),
+                label: Text(
+                  _picking
+                      ? 'Preparing photo…'
+                      : _photo == null
+                      ? 'Add photo'
+                      : 'Change photo',
+                ),
+              ),
+              if (_photo != null)
+                TextButton(
+                  onPressed: _busy || _picking
+                      ? null
+                      : () => setState(() => _replacePhoto(null)),
+                  child: const Text('Remove photo'),
+                ),
+            ],
+          ),
           const SizedBox(height: 8),
           FilledButton.icon(
-            onPressed: _busy ? null : _generate,
+            onPressed: _busy || _picking ? null : _generate,
             icon: const Icon(Icons.auto_awesome_outlined),
-            label: const Text('Generate suggestions'),
+            label: Text(
+              _generationFailed ? 'Try again' : 'Generate suggestions',
+            ),
           ),
           if (_busy) ...[
             const SizedBox(height: 12),

@@ -40,6 +40,7 @@ test("unconfirmed, duplicate and malformed reviewed drafts never reach persisten
     async create() { called++; return {}; },
   });
   const invalid = [
+    { ...base, photoJpeg: "invalid" },
     { ...base, recipe: [base.recipe[0], base.recipe[0]] },
     { ...base, recipe: [{ ...base.recipe[1], newIngredient: {
       ...base.recipe[1]!.newIngredient, confirmed: false } }] },
@@ -48,6 +49,23 @@ test("unconfirmed, duplicate and malformed reviewed drafts never reach persisten
     { ...base, requestId: "not-a-uuid" },
   ];
   for (const input of invalid) await assert.rejects(service.create("actor", input),
-    (error) => error instanceof AppError && error.code === "VALIDATION_ERROR");
+    (error) => error instanceof AppError &&
+      ["VALIDATION_ERROR", "INVALID_CATEGORY_PHOTO"].includes(error.code));
   assert.equal(called, 0);
+});
+
+test("reviewed photo is passed separately from category and recipe data", async () => {
+  const photoJpeg = Buffer.from([
+    255, 216, 255, 192, 0, 11, 8, 2, 0, 2, 0, 1, 1, 17, 0, 255, 217,
+  ]).toString("base64");
+  const calls: unknown[][] = [];
+  const service = new AiReviewService({
+    async catalogue() { return { categories: [], ingredients: [] }; },
+    async create(...args) { calls.push(args); return {}; },
+  });
+  await service.create("actor", { ...base, photoJpeg });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.[1], requestId);
+  assert.equal(calls[0]?.[3], photoJpeg);
+  assert.equal(Object.hasOwn(calls[0]?.[2] as object, "photoJpeg"), false);
 });

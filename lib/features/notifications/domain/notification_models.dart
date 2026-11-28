@@ -43,9 +43,16 @@ class BakeryNotification {
     required this.message,
     required this.isRead,
     required this.createdAt,
+    this.eventKey,
+    this.relatedEntityId,
+    this.relatedEntityType,
+    this.donation,
   });
   final String id, notificationType, severity, title, message, createdAt;
   final bool isRead;
+  final String? eventKey, relatedEntityId, relatedEntityType;
+  bool get isRestockRequest => relatedEntityType == 'restock_requests';
+  final Map<String, dynamic>? donation;
   factory BakeryNotification.fromJson(Map<String, dynamic> json) {
     if (json['id'] is! String ||
         !notificationTypes.contains(json['notificationType']) ||
@@ -64,6 +71,10 @@ class BakeryNotification {
       message: json['message'] as String,
       isRead: json['isRead'] as bool,
       createdAt: json['createdAt'] as String,
+      eventKey: json['eventKey'] as String?,
+      relatedEntityId: json['relatedEntityId'] as String?,
+      relatedEntityType: json['relatedEntityType'] as String?,
+      donation: json['donation'] as Map<String, dynamic>?,
     );
   }
 }

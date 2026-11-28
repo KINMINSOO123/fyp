@@ -30,6 +30,61 @@ const second: StoredReportRow = {
 const filters = { period: "DAY" as const, fromDate: "2026-11-09",
   toDate: "2026-11-09", breadCategoryId: null };
 
+test("disposal evidence uses the report result dates, category, and exact reason", async () => {
+  const categoryId = "12345678-1234-4123-8123-123456789abc";
+  const calls: unknown[][] = [];
+  const service = new ReportService({
+    async getBakeryTimezone() { return "Asia/Kuala_Lumpur"; },
+    async list() { throw new Error("Evidence should use the disposal read."); },
+    async categories() { return []; },
+    async completedDonations() { return new Map(); },
+    async disposalReasonsByResult() { return []; },
+    async todayAllocationEligibility() { return new Set(); },
+    async disposalEvidence(from, to, id, reason) {
+      calls.push([from, to, id, reason]);
+      return [{ id: reason, resultDate: "2026-11-20", disposalDate: "2026-11-24",
+        categoryName: "Roti", quantity: 2, notes: null }];
+    },
+  }, () => new Date("2026-11-26T01:00:00Z"));
+  const query = { period: "CUSTOM", fromDate: "2026-11-18",
+    toDate: "2026-11-22", breadCategoryId: categoryId };
+  for (const reason of ["DAMAGED", "EXPIRED"]) {
+    const records = await service.disposalEvidence({ ...query, reason });
+    assert.equal(records[0]?.disposalDate, "2026-11-24");
+  }
+  await assert.rejects(service.disposalEvidence({ ...query, reason: "OTHER" }));
+  assert.deepEqual(calls, [
+    ["2026-11-18", "2026-11-22", categoryId, "DAMAGED"],
+    ["2026-11-18", "2026-11-22", categoryId, "EXPIRED"],
+  ]);
+});
+
+test("Home reads compact summaries with bakery-local expiry and history bounds", async () => {
+  const service = new ReportService({
+    async getBakeryTimezone() { return "Asia/Kuala_Lumpur"; },
+    async list() { throw new Error("Home must not load the full report."); },
+    async categories() { throw new Error("Home must not load full categories."); },
+    async completedDonations() { return new Map(); },
+    async disposalReasonsByResult() { return []; },
+    async todayAllocationEligibility() { return new Set(); },
+    async homeStockSummary(today, through) {
+      assert.equal(today, "2026-11-26");
+      assert.equal(through, "2026-11-29");
+      return { lowStock: 2, expiringBatches: 4 };
+    },
+    async homeHistory(today, from) {
+      assert.equal(today, "2026-11-26");
+      assert.equal(from, "2025-11-26");
+      return [{ date: today, predicted: 80, sold: 67 }];
+    },
+  }, () => new Date("2026-11-25T16:01:00Z"));
+  assert.deepEqual(await service.homeStock("2026-11-26"), { lowStock: 2, expiringBatches: 4 });
+  assert.deepEqual(await service.homeHistory("2026-11-26"),
+    [{ date: "2026-11-26", predicted: 80, sold: 67 }]);
+  await assert.rejects(service.homeStock("2026-11-25"));
+  await assert.rejects(service.homeHistory("2026-11-25"));
+});
+
 test("daily records page with the selected filters while CSV includes every page", async () => {
   const category = "12345678-1234-4123-8123-123456789abc";
   const query = { period: "CUSTOM", fromDate: "2026-11-01", toDate: "2026-11-30",

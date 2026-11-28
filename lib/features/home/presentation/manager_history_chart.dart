@@ -55,7 +55,7 @@ class _ManagerHistoryChartState extends State<ManagerHistoryChart> {
           children: [
             Row(
               children: [
-                const Expanded(child: Text('Simulated data')),
+                const Expanded(child: Text('Simulated sales')),
                 IconButton(
                   tooltip: 'About this chart',
                   icon: const Icon(Icons.info_outline, size: 20),
@@ -110,7 +110,7 @@ class _ManagerHistoryChartState extends State<ManagerHistoryChart> {
                     setState(() => _selected = index);
                   },
                   child: SizedBox(
-                    height: 270,
+                    height: 190,
                     width: double.infinity,
                     child: Stack(
                       children: [

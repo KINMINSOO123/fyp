@@ -18,7 +18,7 @@ export class UserAdministrationService {
     private readonly providedUserRepo?: Pick<
       UserAdministrationRepo,
       "findProfilesByUserIds" | "createProfileWithAudit" | "updateProfileWithAudit"
-    >,
+    > & Partial<Pick<UserAdministrationRepo, "photoUrlsForUsers">>,
   ) {}
 
   private async authAdminAdapter() {
@@ -56,9 +56,11 @@ export class UserAdministrationService {
     const { accounts, total } =
       await authAdminAdapter.listAccounts(page, pageSize);
 
-    const profiles = await userRepo.findProfilesByUserIds(
-      accounts.map((account) => account.userId),
-    );
+    const userIds = accounts.map((account) => account.userId);
+    const [profiles, photos] = await Promise.all([
+      userRepo.findProfilesByUserIds(userIds),
+      userRepo.photoUrlsForUsers?.(userIds),
+    ]);
 
     const users = accounts.map((account) => {
       const profile = profiles.get(account.userId);
@@ -66,6 +68,7 @@ export class UserAdministrationService {
       return {
         ...account,
         fullName: profile?.fullName ?? null,
+        photoUrl: photos?.get(account.userId) ?? null,
         role: profile?.role ?? null,
         accountStatus: profile?.accountStatus ?? null,
         profileStatus: profile ? "COMPLETE" as const : "MISSING" as const,

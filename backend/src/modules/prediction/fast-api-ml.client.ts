@@ -248,7 +248,7 @@ export class FastApiMlClient {
     Promise<Array<{ targetDate: string; predictionMode: string;
       predictedUnitsSold: number; modelVersionId: string | null }>> {
     const body = await this.postJson("preview", request, 30000);
-    if (!Array.isArray(body) || body.length !== 7 || body.some((item, index) =>
+    if (!Array.isArray(body) || body.length !== request.steps.length || body.some((item, index) =>
       !isRecord(item) || item.targetDate !== request.steps[index]?.targetDate ||
       !Number.isSafeInteger(item.predictedUnitsSold) ||
       (item.predictedUnitsSold as number) < 0 ||

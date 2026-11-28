@@ -10,6 +10,7 @@ export type SystemSetting = { key: string; value: unknown;
 export type BakeryUpdate = Omit<BakerySettings, "id" | "updatedAt">;
 export type AuditFilters = { from: string | null; toExclusive: string | null;
   eventType: string | null; actorUserId: string | null;
+  activityType?: "charities" | "models" | "holidays";
   outcome: "SUCCESS" | "FAILURE" | null; page: number };
 
 export class AdministrationRepo {
@@ -84,6 +85,10 @@ export class AdministrationRepo {
     if (filters.from) query = query.gte("created_at", filters.from);
     if (filters.toExclusive) query = query.lt("created_at", filters.toExclusive);
     if (filters.eventType) query = query.eq("event_type", filters.eventType);
+    if (filters.activityType) {
+      const prefixes = { charities: "CHARITY_PARTNER_", models: "MODEL_", holidays: "KL_HOLIDAYS_" };
+      query = query.like("event_type", `${prefixes[filters.activityType].replaceAll("_", "\\_")}%`);
+    }
     if (filters.actorUserId) query = query.eq("actor_user_id", filters.actorUserId);
     if (filters.outcome) query = query.eq("outcome", filters.outcome);
     const { data, count, error } = await query
@@ -92,12 +97,38 @@ export class AdministrationRepo {
       .range((filters.page - 1) * 50, filters.page * 50 - 1);
     if (error || !data || count === null) throw new AppError(503,
       "AUDIT_UNAVAILABLE", "Unable to load audit events.");
+    const actorIds = [...new Set(data.flatMap((row) => row.actor_user_id ? [row.actor_user_id] : []))];
+    const idsFor = (type: string) => [...new Set(data.flatMap((row) =>
+      row.entity_type?.toLowerCase() === type && row.entity_id ? [row.entity_id] : []))];
+    const charityIds = idsFor("charity_partners");
+    const modelIds = idsFor("model_version");
+    const [actors, charities, models] = await Promise.all([
+      actorIds.length ? supabaseAdmin.from("user_profiles").select("user_id,full_name")
+        .in("user_id", actorIds) : null,
+      charityIds.length ? supabaseAdmin.from("charity_partners").select("id,name")
+        .in("id", charityIds) : null,
+      modelIds.length ? supabaseAdmin.from("ml_model_versions")
+        .select("id,version,bread_categories(name)").in("id", modelIds) : null,
+    ]);
+    const actorNames = new Map(actors?.data?.map((row) => [row.user_id, row.full_name]));
+    const charityNames = new Map(charities?.data?.map((row) => [row.id, row.name]));
+    const modelNames = new Map(models?.data?.flatMap((row) => {
+      const category = row.bread_categories as unknown as { name: string } | null;
+      return category ? [[row.id, `${category.name} · v${row.version}`] as const] : [];
+    }));
     return { page: filters.page, pageSize: 50, total: count,
       items: data.map((row) => ({ id: row.id,
         actorUserId: row.actor_user_id, eventType: row.event_type,
         entityType: row.entity_type, entityId: row.entity_id,
         outcome: row.outcome, severity: row.severity,
-        createdAt: row.created_at })) };
+        createdAt: row.created_at,
+        actorName: actorNames.get(row.actor_user_id ?? "") ?? null,
+        automated: row.actor_user_id === null && row.event_type === "LEFTOVER_AUTO_DISPOSED",
+        itemName: (row.entity_type?.toLowerCase() === "charity_partners"
+          ? charityNames.get(row.entity_id ?? "")
+          : row.entity_type?.toLowerCase() === "model_version"
+            ? modelNames.get(row.entity_id ?? "") : undefined) ?? null,
+      })) };
   }
 }
 

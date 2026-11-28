@@ -2,9 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../../../core/network/api_exception.dart';
 import '../../profile/domain/user_profile.dart';
+import '../../profile/presentation/profile_avatar.dart';
 import '../data/user_administration_service.dart';
 import '../domain/admin_user.dart';
 import 'create_user_screen.dart';
+import 'edit_user_screen.dart';
+
+enum _AccountAction { edit, status }
 
 class UserListScreen extends StatefulWidget {
   const UserListScreen({super.key});
@@ -18,6 +22,7 @@ class _UserListScreenState extends State<UserListScreen> {
 
   AdminUserPage? _result;
   bool _isLoading = true;
+  bool _changingStatus = false;
   String? _errorMessage;
 
   @override
@@ -89,6 +94,74 @@ class _UserListScreenState extends State<UserListScreen> {
       UserRole.systemAdministrator => 'System Administrator',
       null => 'Profile missing',
     };
+  }
+
+  Future<void> _actOnUser(AdminUser user, _AccountAction action) async {
+    if (_changingStatus || _isLoading) return;
+    if (action == _AccountAction.edit) {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => EditUserScreen(user: user, service: _service),
+        ),
+      );
+      if (mounted) await _loadPage(_result?.page ?? 1);
+      return;
+    }
+    final active = user.accountStatus == AccountStatus.active;
+    final verb = active ? 'Deactivate' : 'Reactivate';
+    final name = user.fullName ?? user.email ?? 'this account';
+    setState(() => _changingStatus = true);
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('$verb $name?'),
+          content: Text(
+            active
+                ? 'This user will lose access. Their existing activity and audit history will be kept.'
+                : 'This user will regain access with their current role.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text('$verb account'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      await _service.updateUser(
+        userId: user.userId,
+        accountStatus: active ? AccountStatus.inactive : AccountStatus.active,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            active ? 'Account deactivated.' : 'Account reactivated.',
+          ),
+        ),
+      );
+      await _loadPage(_result?.page ?? 1);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is ApiException
+                  ? error.message
+                  : 'Could not update account access.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _changingStatus = false);
+    }
   }
 
   String _statusLabel(AccountStatus? status) {
@@ -194,6 +267,8 @@ class _UserListScreenState extends State<UserListScreen> {
                   user: result.users[index],
                   roleLabel: _roleLabel(result.users[index].role),
                   statusLabel: _statusLabel(result.users[index].accountStatus),
+                  canManage: !_isLoading && !_changingStatus,
+                  onAction: (action) => _actOnUser(result.users[index], action),
                 );
               },
             ),
@@ -233,11 +308,15 @@ class _UserCard extends StatelessWidget {
     required this.user,
     required this.roleLabel,
     required this.statusLabel,
+    required this.canManage,
+    required this.onAction,
   });
 
   final AdminUser user;
   final String roleLabel;
   final String statusLabel;
+  final bool canManage;
+  final ValueChanged<_AccountAction> onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -250,9 +329,41 @@ class _UserCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              user.fullName ?? 'Missing user profile',
-              style: Theme.of(context).textTheme.titleMedium,
+            Row(
+              children: [
+                ProfileAvatar(
+                  name: user.fullName ?? '',
+                  photoUrl: user.photoUrl,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    user.fullName ?? 'Missing user profile',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                if (user.hasCompleteProfile)
+                  PopupMenuButton<_AccountAction>(
+                    tooltip: 'Account actions',
+                    enabled: canManage,
+                    onSelected: onAction,
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: _AccountAction.edit,
+                        child: Text('Edit account'),
+                      ),
+                      if (user.accountStatus != null)
+                        PopupMenuItem(
+                          value: _AccountAction.status,
+                          child: Text(
+                            user.accountStatus == AccountStatus.active
+                                ? 'Deactivate account'
+                                : 'Reactivate account',
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
             ),
             const SizedBox(height: 4),
             Text(user.email ?? 'No email available'),

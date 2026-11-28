@@ -38,6 +38,7 @@ class RecommendationEntry {
     required this.maxProducible,
     required this.finalSelectedQty,
     required this.ingredientRequirements,
+    this.limitingIngredientNames = const [],
   });
 
   final String breadCategoryName;
@@ -51,9 +52,26 @@ class RecommendationEntry {
   final int? maxProducible;
   final int? finalSelectedQty;
   final List<IngredientRequirement> ingredientRequirements;
+  final List<String> limitingIngredientNames;
+
+  bool get bulkReady =>
+      state == PlanningState.unconfirmed &&
+      predictedUnitsSold > 0 &&
+      recommendedProduction == predictedUnitsSold;
+
+  String? get zeroRecommendationReason {
+    if (recommendedProduction != 0) return null;
+    if (predictedUnitsSold == 0) return 'The forecast is 0 units.';
+    if (limitingIngredientNames.isNotEmpty) {
+      return 'Not enough available stock: ${limitingIngredientNames.join(', ')}.';
+    }
+    if (maxProducible == 0) return 'Available stock cannot support one unit.';
+    return null;
+  }
 
   factory RecommendationEntry.fromJson(Map<String, dynamic> json) {
     final requirements = json['ingredientRequirements'];
+    final limiting = json['limitingIngredientNames'];
     if (json['breadCategoryName'] is! String ||
         json['predictionId'] is! String ||
         json['predictedUnitsSold'] is! int ||
@@ -63,6 +81,8 @@ class RecommendationEntry {
         (json['maxProducible'] != null && json['maxProducible'] is! int) ||
         (json['finalSelectedQty'] != null &&
             json['finalSelectedQty'] is! int) ||
+        (limiting != null &&
+            (limiting is! List || limiting.any((item) => item is! String))) ||
         requirements is! List ||
         requirements.any((item) => item is! Map<String, dynamic>)) {
       throw const FormatException('Invalid production recommendation.');
@@ -95,6 +115,7 @@ class RecommendationEntry {
       recommendedProduction: json['recommendedProduction'] as int?,
       maxProducible: json['maxProducible'] as int?,
       finalSelectedQty: json['finalSelectedQty'] as int?,
+      limitingIngredientNames: (limiting as List?)?.cast<String>() ?? const [],
       ingredientRequirements: requirements
           .map(
             (item) =>

@@ -268,6 +268,8 @@ class _RestockAdminScreenState extends State<RestockAdminScreen> {
                 : 'View manager restock requests and receipts. Batch changes are manager-only.',
           ),
           if (_loading) const LinearProgressIndicator(),
+          if (!_loading && _error == null && _requests.isEmpty)
+            const Text('No restock requests.'),
           if (_error != null)
             Text(
               _error!,

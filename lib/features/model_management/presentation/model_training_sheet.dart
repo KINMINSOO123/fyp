@@ -10,12 +10,14 @@ class ModelTrainingSheet extends StatefulWidget {
     required this.categories,
     this.initialCategoryId,
     this.onCategorySelected,
+    this.onAttemptResult,
     super.key,
   });
   final ModelManagementGateway gateway;
   final List<TrainingCategory> categories;
   final String? initialCategoryId;
   final ValueChanged<String?>? onCategorySelected;
+  final void Function(String, String?)? onAttemptResult;
 
   @override
   State<ModelTrainingSheet> createState() => _ModelTrainingSheetState();
@@ -37,10 +39,10 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Train candidate models?'),
+        title: const Text('Start model training?'),
         content: Text(
-          'Train Random Forest and Linear Regression candidates for '
-          '${category.name}. Training does not activate either model.',
+          'Train Random Forest and Linear Regression trial versions for '
+          '${category.name}. Evaluate them before activation.',
         ),
         actions: [
           TextButton(
@@ -61,16 +63,17 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
     });
     try {
       await widget.gateway.train(category.id);
+      widget.onAttemptResult?.call(category.id, null);
       if (mounted) {
         Navigator.pop(context, true);
       }
     } catch (error) {
+      final message = error is ApiException
+          ? error.message
+          : 'Training failed. Please try again.';
+      widget.onAttemptResult?.call(category.id, message);
       if (mounted) {
-        setState(
-          () => _error = error is ApiException
-              ? error.message
-              : 'Training failed. Please try again.',
-        );
+        setState(() => _error = message);
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -95,13 +98,12 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
             padding: const EdgeInsets.all(20),
             children: [
               Text(
-                'Train models',
+                'Train a prediction model',
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 8),
               const Text(
-                'Creates RF and LR candidates. Evaluation and activation '
-                'are separate actions.',
+                'Training creates trial versions for testing before activation.',
               ),
               const SizedBox(height: 20),
               LayoutBuilder(
@@ -110,7 +112,7 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
                   width: constraints.maxWidth,
                   enableFilter: true,
                   requestFocusOnTap: true,
-                  label: const Text('Active category to train'),
+                  label: const Text('Bread category'),
                   initialSelection: _categoryId,
                   dropdownMenuEntries: [
                     for (final item in widget.categories)
@@ -119,7 +121,10 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
                   onSelected: _saving
                       ? null
                       : (value) {
-                          setState(() => _categoryId = value);
+                          setState(() {
+                            _categoryId = value;
+                            _error = null;
+                          });
                           widget.onCategorySelected?.call(value);
                         },
                 ),
@@ -131,17 +136,17 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
                 Text(
                   eligible == null
                       ? 'Readiness unavailable'
-                      : '$eligible eligible historical days',
+                      : eligible < 30
+                      ? 'Collecting sales history · $eligible of 30 eligible sales days'
+                      : category.trainingEligible == true
+                      ? 'Ready to train · $eligible eligible sales days'
+                      : '$eligible eligible sales days',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  eligible == null
-                      ? 'The server checks eligibility when training.'
-                      : eligible < 30
-                      ? 'At least 30 eligible days are required.'
-                      : 'Minimum history requirement met.',
-                ),
+                if (eligible != null && eligible < 30)
+                  Text('${30 - eligible} more eligible sales days needed.'),
+                if (category.trainingBlocker case final blocker?) Text(blocker),
                 const SizedBox(height: 12),
                 Card(
                   color: Colors.white,
@@ -152,7 +157,7 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
                     child: ExpansionTile(
                       shape: const Border(),
                       collapsedShape: const Border(),
-                      title: const Text('Data and provenance'),
+                      title: const Text('Sales data used'),
                       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                       expandedCrossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -162,13 +167,13 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
                               'to ${category.historyEnd ?? 'N/A'}',
                         ),
                         _detail(
-                          'Fitting data',
+                          'Training period',
                           '${category.fitStart ?? 'N/A'} to '
                               '${category.fitEnd ?? 'N/A'} '
                               '(${category.fitObservationCount ?? 'N/A'} observations)',
                         ),
                         _detail(
-                          'Reserved holdout',
+                          'Testing period',
                           '${category.holdoutStart ?? 'N/A'} '
                               'to ${category.holdoutEnd ?? 'N/A'} '
                               '(${category.holdoutObservationCount ?? 'N/A'} observations)',
@@ -178,11 +183,11 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
                           '${category.originCounts?['ACTUAL_TRANSACTION'] ?? 0}',
                         ),
                         _detail(
-                          'Imported history',
+                          'Imported sales history',
                           '${category.originCounts?['IMPORTED_HISTORICAL'] ?? 0}',
                         ),
                         _detail(
-                          'Simulated operations',
+                          'Simulated sales',
                           '${category.originCounts?['SIMULATION_GENERATED'] ?? 0}',
                         ),
                       ],
@@ -192,6 +197,7 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
               ],
               if (_error != null) ...[
                 const SizedBox(height: 12),
+                const Text('Needs attention'),
                 Text(
                   _error!,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
@@ -202,6 +208,7 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
                 onPressed:
                     category != null &&
                         !_saving &&
+                        category.trainingEligible != false &&
                         (eligible == null || eligible >= 30)
                     ? () => _train(category)
                     : null,
@@ -212,7 +219,9 @@ class _ModelTrainingSheetState extends State<ModelTrainingSheet> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.model_training),
-                label: const Text('Train candidates'),
+                label: Text(
+                  _error == null ? 'Start training' : 'Retry training',
+                ),
               ),
             ],
           ),

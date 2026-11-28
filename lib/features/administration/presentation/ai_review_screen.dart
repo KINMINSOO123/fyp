@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -45,8 +46,14 @@ class _RecipeRow {
 }
 
 class AiReviewScreen extends StatefulWidget {
-  const AiReviewScreen({required this.draft, this.reviewService, super.key});
+  const AiReviewScreen({
+    required this.draft,
+    this.photo,
+    this.reviewService,
+    super.key,
+  });
   final AiBreadSuggestion draft;
+  final Uint8List? photo;
   final AiReviewGateway? reviewService;
   @override
   State<AiReviewScreen> createState() => _AiReviewScreenState();
@@ -54,8 +61,7 @@ class AiReviewScreen extends StatefulWidget {
 
 class _AiReviewScreenState extends State<AiReviewScreen> {
   late final AiReviewGateway _service;
-  late String _id;
-  String? _lastSubmittedBody;
+  late final String _id;
   late final TextEditingController _name;
   late final TextEditingController _description;
   final _order = TextEditingController();
@@ -70,6 +76,7 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
   bool _confirming = false;
   bool _completed = false;
   String? _error;
+  String? _saveError;
   final _breadDetails = ExpansibleController();
   final _orderField = GlobalKey();
 
@@ -450,6 +457,7 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
     setState(() {
       _saving = true;
       _error = null;
+      _saveError = null;
     });
     try {
       final body = <String, dynamic>{
@@ -463,12 +471,8 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
           'sellingPrice': price,
         },
         'recipe': recipe,
+        if (widget.photo case final photo?) 'photoJpeg': base64Encode(photo),
       };
-      final encoded = jsonEncode(body);
-      if (_lastSubmittedBody != null && _lastSubmittedBody != encoded) {
-        _id = _requestId();
-      }
-      _lastSubmittedBody = encoded;
       await _service.create({'requestId': _id, ...body});
       if (mounted) {
         _completed = true;
@@ -477,7 +481,7 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
     } catch (error) {
       if (mounted) {
         setState(
-          () => _error = error is ApiException
+          () => _saveError = error is ApiException
               ? error.message
               : 'Unable to save the reviewed bread. Please retry.',
         );
@@ -498,22 +502,40 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: FilledButton(
-            onPressed:
-                _saving ||
-                    _confirming ||
-                    _completed ||
-                    _loading ||
-                    _error != null && _ingredients.isEmpty
-                ? null
-                : _save,
-            child: Text(
-              _saving
-                  ? 'Saving...'
-                  : _confirming
-                  ? 'Reviewing...'
-                  : 'Save bread',
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_saveError case final error?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    error,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              FilledButton(
+                onPressed:
+                    _saving ||
+                        _confirming ||
+                        _completed ||
+                        _loading ||
+                        _error != null && _ingredients.isEmpty
+                    ? null
+                    : _save,
+                child: Text(
+                  _saving
+                      ? 'Saving...'
+                      : _confirming
+                      ? 'Reviewing...'
+                      : _saveError != null
+                      ? 'Try saving again'
+                      : 'Save bread',
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -530,10 +552,37 @@ class _AiReviewScreenState extends State<AiReviewScreen> {
               BakeryNotice(_error!, kind: BakeryNoticeKind.error),
             ],
             const BakerySectionHeader('Bread category'),
-            TextField(
-              controller: _name,
-              decoration: const InputDecoration(labelText: 'Name'),
-            ),
+            if (widget.photo case final photo?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.memory(
+                        photo,
+                        width: 80,
+                        height: 80,
+                        fit: BoxFit.cover,
+                        semanticLabel: 'Bread category photo',
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _name,
+                        decoration: const InputDecoration(labelText: 'Name'),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              TextField(
+                controller: _name,
+                decoration: const InputDecoration(labelText: 'Name'),
+              ),
             const SizedBox(height: 10),
             TextField(
               controller: _price,

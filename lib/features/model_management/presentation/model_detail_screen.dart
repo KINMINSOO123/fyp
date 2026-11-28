@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/theme/bakery_theme.dart';
 import '../data/model_management_service.dart';
 import '../domain/model_review.dart';
 
@@ -78,6 +79,7 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
       final evaluation = version.latestEvaluation;
       if (predicate(version) &&
           evaluation != null &&
+          evaluation.targetDefinition == candidateEval.targetDefinition &&
           evaluation.holdoutFingerprint == candidateEval.holdoutFingerprint &&
           evaluation.holdoutStart == candidateEval.holdoutStart &&
           evaluation.holdoutEnd == candidateEval.holdoutEnd &&
@@ -90,9 +92,7 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
 
   ModelVersionReview? _activeFor(ModelVersionReview model) {
     for (final item in _categoryModels) {
-      if (item.breadCategoryId == model.breadCategoryId &&
-          item.modelType == ModelType.randomForest &&
-          item.lifecycleStatus == ModelStatus.active) {
+      if (item.breadCategoryId == model.breadCategoryId && _inUse(item)) {
         return item;
       }
     }
@@ -145,58 +145,154 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
   String _metric(double? value, {String suffix = ''}) =>
       value == null ? 'N/A' : '${value.toStringAsFixed(2)}$suffix';
 
-  Widget _metricTile(String label, String value) => Card(
-    color: Colors.white,
-    child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: Theme.of(context).textTheme.bodySmall),
-          const SizedBox(height: 4),
-          Text(value, style: Theme.of(context).textTheme.titleMedium),
-        ],
-      ),
-    ),
+  bool _inUse(ModelVersionReview model) =>
+      model.lifecycleStatus == ModelStatus.active &&
+      model.modelType == ModelType.randomForest &&
+      !model.isHistoricalSimulationModel;
+
+  String _modelName(ModelVersionReview model) =>
+      model.modelType == ModelType.randomForest
+      ? 'Random Forest'
+      : 'Linear Regression';
+
+  Widget _inUseBadge() => const Chip(
+    label: Text('In use'),
+    avatar: Icon(Icons.check_circle, color: BakeryColors.success, size: 16),
+    backgroundColor: Color(0xFFE7F4E9),
+    visualDensity: VisualDensity.compact,
   );
 
-  Widget _metricTiles(ModelEvaluationReview evaluation) => Column(
-    children: [
-      Row(
-        children: [
-          Expanded(child: _metricTile('MAE', _metric(evaluation.mae))),
-          Expanded(child: _metricTile('RMSE', _metric(evaluation.rmse))),
-        ],
-      ),
-      Row(
-        children: [
-          Expanded(
-            child: _metricTile('MAPE', _metric(evaluation.mape, suffix: '%')),
-          ),
-          Expanded(child: _metricTile('RÂ²', _metric(evaluation.rSquared))),
-        ],
-      ),
-    ],
-  );
+  String _period(String start, String end) {
+    final first = DateTime.tryParse(start);
+    final last = DateTime.tryParse(end);
+    if (first == null || last == null) return '$start to $end';
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    String dayMonth(DateTime date) => '${date.day} ${months[date.month - 1]}';
+    final endLabel = '${dayMonth(last)} ${last.year}';
+    if (first == last) return endLabel;
+    final startLabel = first.year != last.year
+        ? '${dayMonth(first)} ${first.year}'
+        : first.month == last.month
+        ? '${first.day}'
+        : dayMonth(first);
+    return '$startLabel\u2013$endLabel';
+  }
 
-  Widget _comparisonRow(String label, ModelEvaluationReview evaluation) =>
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  String? _testOrigin(ModelEvaluationReview evaluation) {
+    final origins = evaluation.dataOrigins.toSet();
+    if (origins.length > 1) return 'Mixed sales records';
+    return switch (origins.firstOrNull) {
+      'SIMULATION_GENERATED' => 'Simulated sales',
+      'IMPORTED_HISTORICAL' => 'Imported sales history',
+      'ACTUAL_TRANSACTION' => 'Actual sales',
+      _ => null,
+    };
+  }
+
+  Widget _performance(ModelEvaluationReview evaluation) {
+    final text = Theme.of(context).textTheme;
+    final origin = _testOrigin(evaluation);
+    return Card(
+      color: const Color(0xFFF3E7DD),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(flex: 50, child: Text(label)),
-            Expanded(
-              flex: 25,
-              child: Text(_metric(evaluation.mae), textAlign: TextAlign.right),
+            Text('Prediction performance', style: text.titleMedium),
+            const SizedBox(height: 8),
+            Text(
+              _metric(evaluation.mae, suffix: ' units'),
+              style: text.headlineLarge?.copyWith(fontWeight: FontWeight.bold),
             ),
-            Expanded(
-              flex: 25,
-              child: Text(_metric(evaluation.rmse), textAlign: TextAlign.right),
+            const Text('Average prediction error'),
+            const SizedBox(height: 6),
+            Text(
+              'Average percentage error \u00b7 ${_metric(evaluation.mape, suffix: '%')}',
+            ),
+            const SizedBox(height: 10),
+            Text(
+              [
+                _period(evaluation.holdoutStart, evaluation.holdoutEnd),
+                '${evaluation.sampleCount} test ${evaluation.sampleCount == 1 ? 'record' : 'records'}',
+                ?origin,
+              ].join(' \u00b7 '),
+              style: text.bodySmall,
+            ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              shape: const Border(),
+              collapsedShape: const Border(),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              title: const Text('More accuracy metrics'),
+              children: [
+                Text(
+                  'RMSE \u00b7 ${_metric(evaluation.rmse, suffix: ' units')}',
+                ),
+                const Text(
+                  'Gives more weight to larger errors. Lower is better.',
+                ),
+                const SizedBox(height: 8),
+                Text('R\u00b2 \u00b7 ${_metric(evaluation.rSquared)}'),
+                const Text(
+                  'Shows how well the model explains variation in demand or sales. It can be negative.',
+                ),
+              ],
             ),
           ],
         ),
-      );
+      ),
+    );
+  }
+
+  Widget _comparisonRow(ModelVersionReview model, String label) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [Text(label), if (_inUse(model)) _inUseBadge()],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text(
+          _metric(model.latestEvaluation!.mae, suffix: ' units'),
+          style: const TextStyle(fontWeight: FontWeight.w600),
+          textAlign: TextAlign.right,
+        ),
+      ],
+    ),
+  );
+
+  String _takeaway(ModelVersionReview model, ModelVersionReview peer) {
+    final selected = model.latestEvaluation!.mae;
+    final compared = peer.latestEvaluation!.mae;
+    if (_metric(selected) == _metric(compared)) {
+      return 'Both models averaged ${_metric(selected)} units of error on this test.';
+    }
+    final closer = selected < compared ? model : peer;
+    final name = model.modelType == peer.modelType
+        ? '${_modelName(closer)} (v${closer.version})'
+        : _modelName(closer);
+    final lower = closer == model ? selected : compared;
+    final higher = closer == model ? compared : selected;
+    return '$name was closer on this test: ${_metric(lower)} units average error compared with ${_metric(higher)} units.';
+  }
 
   Widget _originRows(String label, Map<String, int>? counts) => ExpansionTile(
     tilePadding: EdgeInsets.zero,
@@ -247,7 +343,8 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
         : _matching(
             model,
             (item) =>
-                item.modelType == ModelType.linearRegression &&
+                item.id != model.id &&
+                item.modelType != model.modelType &&
                 item.trainingGroupId != null &&
                 item.trainingGroupId == model.trainingGroupId,
           );
@@ -285,174 +382,96 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
               ],
               if (model != null) ...[
                 Text(
-                  '${model.breadCategoryName} Â· v${model.version}',
-                  style: Theme.of(context).textTheme.headlineSmall,
+                  model.breadCategoryName,
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 4),
                 Wrap(
                   spacing: 8,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(
-                      model.modelType == ModelType.randomForest
-                          ? 'Random Forest'
-                          : 'Linear Regression',
-                    ),
-                    Chip(
-                      label: Text(model.lifecycleStatus.name.toUpperCase()),
-                      avatar: Icon(
-                        model.lifecycleStatus == ModelStatus.active
-                            ? Icons.check_circle
-                            : Icons.circle_outlined,
-                        size: 16,
+                    Text('v${model.version} \u00b7 ${_modelName(model)}'),
+                    if (_inUse(model))
+                      _inUseBadge()
+                    else
+                      Chip(
+                        label: Text(
+                          model.isHistoricalSimulationModel &&
+                                  model.lifecycleStatus == ModelStatus.active
+                              ? 'Historical'
+                              : model.lifecycleStatus == ModelStatus.candidate
+                              ? 'Trial version'
+                              : model.lifecycleStatus.name.toUpperCase(),
+                        ),
                       ),
-                      backgroundColor:
-                          model.lifecycleStatus == ModelStatus.active
-                          ? const Color(0xFFE7F4E9)
-                          : null,
-                    ),
                   ],
                 ),
-                if (model.isHistoricalSimulationModel)
-                  Text(
-                    model.historicalSelectedFromDate == null
-                        ? 'Historical simulation candidate; simulated sales provenance is retained.'
-                        : 'Used for saved simulated operations from ${model.historicalSelectedFromDate}. This is not the current active model.',
-                  ),
                 Text(
                   model.targetDefinition == 'DEMAND_SOLD_PLUS_LOST_V2'
-                      ? 'Target: Sold + lost sales'
-                      : 'Target: Sold units (legacy)',
+                      ? 'Predicts demand (sold + lost sales)'
+                      : 'Predicts units sold',
                 ),
-                if ((model.trainingOriginCounts?['IMPORTED_HISTORICAL'] ?? 0) >
-                        0 ||
-                    (model.trainingOriginCounts?['SIMULATION_GENERATED'] ?? 0) >
-                        0)
-                  Wrap(
-                    spacing: 6,
-                    children: [
-                      if ((model.trainingOriginCounts?['IMPORTED_HISTORICAL'] ??
-                              0) >
-                          0)
-                        const Chip(label: Text('Imported history')),
-                      if ((model.trainingOriginCounts?['SIMULATION_GENERATED'] ??
-                              0) >
-                          0)
-                        const Chip(label: Text('Synthetic history')),
-                    ],
-                  ),
                 const SizedBox(height: 12),
                 if (evaluation == null)
                   const Card(
-                    color: Colors.white,
                     child: Padding(
                       padding: EdgeInsets.all(16),
                       child: Text('Evaluation required'),
                     ),
                   )
                 else ...[
-                  Text(
-                    evaluation.targetDefinition == 'DEMAND_SOLD_PLUS_LOST_V2'
-                        ? 'Demand evaluation (sold + lost sales)'
-                        : 'Sales evaluation (legacy)',
-                  ),
-                  _metricTiles(evaluation),
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: Tooltip(
-                      message:
-                          'MAE and RMSE: lower is better. RÂ² can be negative and is not percentage accuracy.',
-                      child: Icon(
-                        Icons.info_outline,
-                        semanticLabel: 'Metric guidance',
-                      ),
-                    ),
-                  ),
-                  Text(
-                    'Common test: ${evaluation.holdoutStart} to ${evaluation.holdoutEnd} Â· ${evaluation.sampleCount} observations',
-                  ),
+                  _performance(evaluation),
                   Card(
                     color: Colors.white,
                     child: Padding(
-                      padding: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.all(16),
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Text(
                             'Model comparison',
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
-                          const Text(
-                            'Shown comparisons share the saved holdout fingerprint, dates and sample count.',
-                          ),
-                          const SizedBox(height: 8),
-                          const Row(
-                            children: [
-                              Expanded(flex: 50, child: Text('Model')),
-                              Expanded(
-                                flex: 25,
-                                child: Text('MAE', textAlign: TextAlign.right),
-                              ),
-                              Expanded(
-                                flex: 25,
-                                child: Text('RMSE', textAlign: TextAlign.right),
-                              ),
-                            ],
-                          ),
+                          const SizedBox(height: 4),
+                          const Text('Average error \u00b7 Lower is better'),
+                          const Divider(),
                           _comparisonRow(
-                            model.modelType == ModelType.randomForest
-                                ? 'Selected RF'
-                                : 'Selected LR',
-                            evaluation,
+                            model,
+                            model.modelType == ModelType.linearRegression &&
+                                    baseline != null
+                                ? 'Linear Regression (baseline)'
+                                : '${_modelName(model)} (v${model.version})',
                           ),
-                          if (baseline?.latestEvaluation != null &&
-                              baseline!.id != model.id)
+                          if (baseline != null) ...[
+                            const Divider(),
                             _comparisonRow(
-                              'Paired LR',
-                              baseline.latestEvaluation!,
+                              baseline,
+                              baseline.modelType == ModelType.linearRegression
+                                  ? 'Linear Regression (baseline)'
+                                  : 'Random Forest (v${baseline.version})',
                             ),
-                          if (comparableActive?.latestEvaluation != null &&
-                              comparableActive!.id != model.id)
+                            const SizedBox(height: 8),
+                            Text(_takeaway(model, baseline)),
+                          ],
+                          if (comparableActive != null &&
+                              comparableActive.id != model.id &&
+                              comparableActive.id != baseline?.id) ...[
+                            const Divider(),
                             _comparisonRow(
-                              'Current active RF',
-                              comparableActive.latestEvaluation!,
+                              comparableActive,
+                              'Random Forest (v${comparableActive.version})',
                             ),
-                          if (active != null &&
-                              comparableActive == null &&
-                              model.isRandomForestCandidate)
+                            if (baseline == null)
+                              Text(_takeaway(model, comparableActive)),
+                          ],
+                          if (baseline == null &&
+                              (comparableActive == null ||
+                                  comparableActive.id == model.id))
                             const Text(
-                              'Current active RF has no evaluation on this common holdout.',
+                              'No other model has results on the same test records.',
                             ),
-                          ExpansionTile(
-                            tilePadding: EdgeInsets.zero,
-                            shape: const Border(),
-                            collapsedShape: const Border(),
-                            title: const Text('More comparison details'),
-                            children: [
-                              SizedBox(
-                                width: double.infinity,
-                                child: Text(
-                                  'Selected MAPE: ${_metric(evaluation.mape, suffix: '%')} Â· RÂ²: ${_metric(evaluation.rSquared)}',
-                                ),
-                              ),
-                              if (baseline?.latestEvaluation != null &&
-                                  baseline!.id != model.id)
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: Text(
-                                    'Paired LR MAPE: ${_metric(baseline.latestEvaluation!.mape, suffix: '%')} Â· RÂ²: ${_metric(baseline.latestEvaluation!.rSquared)}',
-                                  ),
-                                ),
-                              if (comparableActive?.latestEvaluation != null &&
-                                  comparableActive!.id != model.id)
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: Text(
-                                    'Current active RF MAPE: ${_metric(comparableActive.latestEvaluation!.mape, suffix: '%')} Â· RÂ²: ${_metric(comparableActive.latestEvaluation!.rSquared)}',
-                                  ),
-                                ),
-                            ],
-                          ),
                         ],
                       ),
                     ),
@@ -462,75 +481,28 @@ class _ModelDetailScreenState extends State<ModelDetailScreen> {
                   tilePadding: EdgeInsets.zero,
                   shape: const Border(),
                   collapsedShape: const Border(),
-                  title: const Text('Data and technical details'),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                  title: const Text('Dates and data'),
                   children: [
-                    SizedBox(
-                      width: double.infinity,
-                      child: Text(
-                        'Training: ${model.trainingStart} to ${model.trainingEnd}',
-                      ),
+                    Text(
+                      'Training period: ${_period(model.trainingStart, model.trainingEnd)}',
                     ),
-                    if (model.holdoutStart != null)
-                      SizedBox(
-                        width: double.infinity,
-                        child: Text(
-                          'Reserved holdout starts ${model.holdoutStart}',
-                        ),
-                      ),
-                    if (model.isHistoricalSimulationModel) ...[
-                      SizedBox(
-                        width: double.infinity,
-                        child: Text('Historical source: ${model.historicalSourceReference}'),
-                      ),
-                      SizedBox(
-                        width: double.infinity,
-                        child: Text('Planning date: ${model.historicalPlanningDate ?? 'Unavailable'}'),
-                      ),
-                      SizedBox(
-                        width: double.infinity,
-                        child: Text('Historical selection: ${model.historicalSelectionReason ?? 'Comparison baseline'}'),
-                      ),
-                    ],
                     if (evaluation != null) ...[
-                      SizedBox(
-                        width: double.infinity,
-                        child: Text(
-                          'MAPE sample: ${evaluation.mapeSampleCount} nonzero actuals',
-                        ),
+                      Text(
+                        'Testing period: ${_period(evaluation.holdoutStart, evaluation.holdoutEnd)}',
                       ),
-                      SizedBox(
-                        width: double.infinity,
-                        child: Text(
-                          'Evaluation source: ${evaluation.evaluationLabel}',
-                        ),
+                      Text('Test records: ${evaluation.sampleCount}'),
+                      if (_testOrigin(evaluation) case final origin?)
+                        Text('Tested on ${origin.toLowerCase()}'),
+                    ] else if (model.holdoutStart case final start?)
+                      Text('Testing start: ${_period(start, start)}'),
+                    if (model.trainingOriginCounts != null)
+                      _originRows('Training data', model.trainingOriginCounts),
+                    if (model.holdoutOriginCounts != null)
+                      _originRows(
+                        'Testing data (initial split)',
+                        model.holdoutOriginCounts,
                       ),
-                      SizedBox(
-                        width: double.infinity,
-                        child: Text(
-                          'Holdout fingerprint: ${evaluation.holdoutFingerprint}',
-                        ),
-                      ),
-                    ],
-                    _originRows(
-                      'Training observations',
-                      model.trainingOriginCounts,
-                    ),
-                    _originRows(
-                      'Initial holdout observations',
-                      model.holdoutOriginCounts,
-                    ),
-                    const SizedBox(
-                      width: double.infinity,
-                      child: Text(
-                        'Fit-sample count is not provided by this API.',
-                      ),
-                    ),
-                    const SizedBox(
-                      width: double.infinity,
-                      child: Text(
-                        'Historical comparator model ID is not provided by this API.',
-                      ),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 16),

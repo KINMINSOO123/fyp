@@ -8,6 +8,8 @@ class TrainingCategory {
     required this.name,
     required this.displayOrder,
     this.eligibleHistoryDays,
+    this.trainingEligible,
+    this.trainingBlocker,
     this.historyStart,
     this.historyEnd,
     this.fitStart,
@@ -22,6 +24,8 @@ class TrainingCategory {
   final String name;
   final int displayOrder;
   final int? eligibleHistoryDays;
+  final bool? trainingEligible;
+  final String? trainingBlocker;
   final String? historyStart, historyEnd, fitStart, fitEnd;
   final int? fitObservationCount;
   final String? holdoutStart, holdoutEnd;
@@ -39,6 +43,8 @@ class TrainingCategory {
       name: json['name'] as String,
       displayOrder: json['displayOrder'] as int,
       eligibleHistoryDays: json['eligibleHistoryDays'] as int?,
+      trainingEligible: json['trainingEligible'] as bool?,
+      trainingBlocker: json['trainingBlocker'] as String?,
       historyStart: json['historyStart'] as String?,
       historyEnd: json['historyEnd'] as String?,
       fitStart: json['fitStart'] as String?,
@@ -254,13 +260,17 @@ class ModelVersionReview {
           : ModelEvaluationReview.fromJson(evaluation),
       targetDefinition: json['targetDefinition'] as String? ?? 'UNITS_SOLD_V1',
       historicalSourceReference: historical == null
-          ? null : historical['sourceReference'] as String,
+          ? null
+          : historical['sourceReference'] as String,
       historicalPlanningDate: historical == null
-          ? null : historical['planningDate'] as String,
+          ? null
+          : historical['planningDate'] as String,
       historicalSelectedFromDate: historical == null
-          ? null : historical['selectedFromDate'] as String?,
+          ? null
+          : historical['selectedFromDate'] as String?,
       historicalSelectionReason: historical == null
-          ? null : historical['selectionReason'] as String?,
+          ? null
+          : historical['selectionReason'] as String?,
     );
   }
 }

@@ -12,6 +12,7 @@ test("T-INV-AUTO-08 [BR-UAM-02, FR-INV-09]: only active managers read and confir
   let reads = 0;
   let confirmedActor = "";
   const controller = new RecommendationController({
+    async confirmBulk() { throw new Error("Unexpected bulk confirmation."); },
     async getPlan() { reads++; return { targetDate: "2026-11-05", status: "READY", entries: [],
       shortages: [], remainingPlanningBalance: [], outstandingCommitments: [] }; },
     async confirm(actorId) { confirmedActor = actorId; return { targetDate: "2026-11-05",

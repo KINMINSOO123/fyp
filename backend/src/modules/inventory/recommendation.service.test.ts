@@ -35,10 +35,35 @@ function data(decisions: PlanningDecision[] = []): PlanningInput {
   };
 }
 
+test("bulk confirmation rejects zero and duplicate selections before the atomic write", async () => {
+  let writes = 0;
+  const date = "2026-11-05";
+  const service = new RecommendationService({
+    async load() { throw new Error("Unexpected plan read."); },
+    async loadByPredictionId() { throw new Error("Unexpected prediction read."); },
+    async confirm() { throw new Error("Unexpected individual confirmation."); },
+    async confirmBulk(user, targetDate, selections) {
+      writes++;
+      assert.equal(user, actor);
+      assert.equal(targetDate, date);
+      assert.deepEqual(selections, [{ predictionId: predictionA, quantity: 6 }]);
+    },
+  });
+  const item = { predictionId: predictionA, quantity: 6 };
+  await assert.rejects(service.confirmBulk(actor, { date, selections: [{ ...item, quantity: 0 }] }),
+    { code: "VALIDATION_ERROR" });
+  await assert.rejects(service.confirmBulk(actor, { date, selections: [item, item] }),
+    { code: "VALIDATION_ERROR" });
+  assert.equal(writes, 0);
+  await service.confirmBulk(actor, { date, selections: [item] });
+  assert.equal(writes, 1);
+});
+
 test("T-INV-AUTO-05 [FR-INV-09, FR-INV-10]: confirmation replaces selected plan and recalculates later category", async () => {
   let current = data();
   let called = 0;
   const service = new RecommendationService({
+    async confirmBulk() { throw new Error("Unexpected bulk confirmation."); },
     async load() { return current; },
     async loadByPredictionId() { return current; },
     async confirm(actorId, input) {
@@ -66,6 +91,7 @@ test("T-INV-AUTO-08 [FR-INV-09, FR-INV-10]: override and revision replace one co
   let current = data();
   const stockBefore = current.batches[0]?.remainingGrams;
   const service = new RecommendationService({
+    async confirmBulk() { throw new Error("Unexpected bulk confirmation."); },
     async load() { return current; },
     async loadByPredictionId() { return current; },
     async confirm(_actorId, selected) {
@@ -101,6 +127,7 @@ test("T-INV-AUTO-06 [FR-INV-09, FR-INV-10]: rejects forged fields and processed 
     selectedOption: "ACCEPT_RECOMMENDATION", decisionReason: null,
     processed: true }]);
   const service = new RecommendationService({
+    async confirmBulk() { throw new Error("Unexpected bulk confirmation."); },
     async load() { return processed; },
     async loadByPredictionId() { return processed; },
     async confirm() { called = true; },
@@ -118,6 +145,7 @@ test("T-INV-AUTO-06 [FR-INV-09, FR-INV-10]: rejects forged fields and processed 
 
 test("T-INV-AUTO-07 [FR-INV-10]: override must fit combined stock and state a reason", async () => {
   const service = new RecommendationService({
+    async confirmBulk() { throw new Error("Unexpected bulk confirmation."); },
     async load() { return data(); },
     async loadByPredictionId() { return data(); },
     async confirm() { throw new Error("Should not reach persistence."); },

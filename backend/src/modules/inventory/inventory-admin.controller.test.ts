@@ -24,6 +24,7 @@ test("inventory reads allow both roles; definitions are admin-only and batches m
     async saveIngredient() { return {}; },
     async replaceRecipe() { return {}; },
     async receiveBatch(actorId) { batchActor = actorId; return {}; },
+    async receiveBatches(actorId) { batchActor = actorId; return {}; },
     async adjustBatch() { return {}; },
   });
   const app = express();

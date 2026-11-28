@@ -17,6 +17,7 @@ enum _CategoryFilter { all, stockout, leftovers }
 class PosSimulationScreen extends StatefulWidget {
   const PosSimulationScreen({
     required this.role,
+    this.initialDate,
     this.gateway,
     this.planningGateway,
     this.predictionGateway,
@@ -24,6 +25,7 @@ class PosSimulationScreen extends StatefulWidget {
   });
 
   final UserRole role;
+  final String? initialDate;
   final PosSimulationGateway? gateway;
   final RecommendationGateway? planningGateway;
   final PredictionGateway? predictionGateway;
@@ -66,7 +68,7 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
     _gateway = widget.gateway ?? PosSimulationService();
     _planningGateway = widget.planningGateway ?? RecommendationService();
     _predictionGateway = widget.predictionGateway ?? PredictionService();
-    _load();
+    _load(widget.initialDate);
   }
 
   @override
@@ -247,24 +249,32 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
             children: [
               Card(
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
+                  child: Wrap(
+                    spacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Text(
-                        'Simulation date',
-                        style: Theme.of(context).textTheme.titleMedium,
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _date ?? 'Loading...',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          if (result != null &&
+                              result.isCompleteFor(_date ?? ''))
+                            Text(
+                              'Completed · ${result.items.length} categories',
+                            ),
+                        ],
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        _date ?? 'Loading...',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 8),
                       TextButton.icon(
                         onPressed: _loading || _running ? null : _chooseDate,
                         icon: const Icon(Icons.calendar_month_outlined),
-                        label: const Text('Choose another date'),
+                        label: const Text('Change date'),
                       ),
                     ],
                   ),
@@ -298,10 +308,6 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
                 ),
               ],
               if (result != null && result.isCompleteFor(_date ?? '')) ...[
-                BakerySectionHeader(
-                  'Completed · ${result.items.length} categories',
-                ),
-                const SizedBox(height: 8),
                 TextField(
                   controller: _categorySearch,
                   onChanged: (_) => setState(() {}),
@@ -350,7 +356,11 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
                   const BakeryNotice(
                     'No bread categories match this search and filter.',
                   ),
-                for (final item in matchingItems) _ResultCard(item: item),
+                for (final item in matchingItems)
+                  _ResultCard(
+                    key: ValueKey((_date, item.breadCategoryName)),
+                    item: item,
+                  ),
               ] else if (!_loading && _manager) ...[
                 const BakerySectionHeader('Production prerequisites'),
                 if (_date == _today && _missingPrediction) ...[
@@ -453,123 +463,74 @@ class _PosSimulationScreenState extends State<PosSimulationScreen> {
 }
 
 class _ResultCard extends StatelessWidget {
-  const _ResultCard({required this.item});
+  const _ResultCard({required this.item, super.key});
   final SimulationItem item;
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+    final status = item.lostSales > 0
+        ? 'Stockout'
+        : item.leftover > 0
+        ? '${item.leftover} ${item.leftover == 1 ? 'leftover' : 'leftovers'}'
+        : 'Demand met';
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(item.breadCategoryName, style: textTheme.titleLarge),
-            if (item.simulationMethod == 'SYNTHETIC_HISTORICAL_REPLAY_V1') ...[
-              const SizedBox(height: 6),
-              const BakeryStatusChip('Historical simulated operation'),
-            ],
-            const Divider(height: 24, color: BakeryColors.divider),
-            Text('Demand and production', style: textTheme.titleMedium),
-            const SizedBox(height: 10),
-            _MetricGroup([
-              ('Predicted sales', item.predictedUnitsSold),
-              ('Simulated customer demand', item.simulatedDemand),
-              ('Production quantity', item.produced),
-            ]),
-            const Divider(height: 24, color: BakeryColors.divider),
-            Text('Sales outcome', style: textTheme.titleMedium),
-            const SizedBox(height: 10),
-            _MetricGroup([
-              ('Units sold', item.unitsSold),
-              ('Lost sales', item.lostSales),
-              ('Leftover', item.leftover),
-            ]),
-            _ResultValue(
-              'Unallocated leftover',
-              '${item.remainingUnallocatedLeftover} units',
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  item.breadCategoryName,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                BakeryStatusChip(status),
+              ],
             ),
-            const Divider(height: 24, color: BakeryColors.divider),
             Text(
-              'Prediction and financial summary',
-              style: textTheme.titleMedium,
+              '${item.unitsSold} sold · ${item.leftover} leftover · ${item.lostSales} unmet demand',
+              style: Theme.of(context).textTheme.titleSmall,
             ),
-            const SizedBox(height: 10),
-            Text(
-              item.predictionMode == 'MODEL'
-                  ? 'Tree agreement ${item.confidence!.toStringAsFixed(1)}% (not accuracy)'
-                  : 'Cold-start heuristic (low confidence)',
+            if (item.remainingUnallocatedLeftover > 0)
+              Text('${item.remainingUnallocatedLeftover} to allocate'),
+            ExpansionTile(
+              title: const Text('View details'),
+              dense: true,
+              tilePadding: EdgeInsets.zero,
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              shape: const Border(),
+              children: [
+                _DetailRow(
+                  'Predicted demand',
+                  '${item.predictedUnitsSold} units',
+                ),
+                _DetailRow('Simulated demand', '${item.simulatedDemand} units'),
+                _DetailRow('Production quantity', '${item.produced} units'),
+                _DetailRow('Revenue', 'RM ${item.revenue.toStringAsFixed(2)}'),
+                _DetailRow(
+                  'Ingredient cost',
+                  'RM ${item.ingredientCost.toStringAsFixed(2)}',
+                ),
+                _DetailRow(
+                  'Gross profit',
+                  'RM ${item.grossProfit.toStringAsFixed(2)}',
+                ),
+                if (item.simulationMethod == 'SYNTHETIC_HISTORICAL_REPLAY_V1')
+                  const Text('Historical simulated operation'),
+                if (item.simulationSnapshot != null)
+                  _ScenarioDetails(item: item),
+              ],
             ),
-            const SizedBox(height: 10),
-            _ResultValue(
-              'Prediction error',
-              '${item.salesPredictionError} units',
-            ),
-            _ResultValue('Revenue', 'RM ${item.revenue.toStringAsFixed(2)}'),
-            _ResultValue(
-              'Ingredient cost',
-              'RM ${item.ingredientCost.toStringAsFixed(2)}',
-            ),
-            _ResultValue(
-              'Gross profit',
-              'RM ${item.grossProfit.toStringAsFixed(2)}',
-            ),
-            if (item.simulationSnapshot != null) ...[
-              const Divider(height: 24, color: BakeryColors.divider),
-              _ScenarioDetails(item: item),
-            ],
           ],
         ),
       ),
     );
   }
-}
-
-class _MetricGroup extends StatelessWidget {
-  const _MetricGroup(this.metrics);
-  final List<(String, int)> metrics;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final stacked =
-          constraints.maxWidth < 315 ||
-          MediaQuery.textScalerOf(context).scale(1) > 1.3;
-      final width = stacked
-          ? constraints.maxWidth
-          : (constraints.maxWidth - 12) / 2;
-      return Wrap(
-        spacing: 12,
-        runSpacing: 12,
-        children: [
-          for (final (label, value) in metrics)
-            SizedBox(
-              width: width,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '$value units',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 3),
-                  SizedBox(
-                    height: stacked
-                        ? null
-                        : MediaQuery.textScalerOf(context).scale(46),
-                    child: Text(
-                      label,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      );
-    },
-  );
 }
 
 class _ScenarioDetails extends StatelessWidget {
@@ -586,12 +547,8 @@ class _ScenarioDetails extends StatelessWidget {
         ? weather['condition']
         : snapshot['weatherCondition'];
     final holiday = snapshot['holiday'];
-    return ExpansionTile(
-      key: ValueKey('scenario-${item.breadCategoryName}'),
-      tilePadding: EdgeInsets.zero,
-      childrenPadding: const EdgeInsets.only(bottom: 8),
-      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-      title: const Text('Scenario details'),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _detailHeading(context, 'Baseline and scenario'),
         _DetailRow(
@@ -604,8 +561,7 @@ class _ScenarioDetails extends StatelessWidget {
         _detailHeading(
           context,
           'Weather and calendar',
-          info:
-              'Current weather describes the time of the run, not the whole day.',
+          info: _weatherExplanation(condition, snapshot),
         ),
         _DetailRow(
           current ? 'Weather at run time' : 'Weather scenario',
@@ -667,9 +623,23 @@ Widget _detailHeading(BuildContext context, String title, {String? info}) =>
             child: Text(title, style: Theme.of(context).textTheme.titleSmall),
           ),
           if (info != null)
-            Tooltip(
-              message: info,
-              child: const Icon(Icons.info_outline, size: 18),
+            IconButton(
+              tooltip: 'About weather and calendar',
+              icon: const Icon(Icons.info_outline, size: 20),
+              onPressed: () => showDialog<void>(
+                context: context,
+                useRootNavigator: true,
+                builder: (dialogContext) => AlertDialog(
+                  title: Text(title),
+                  content: Text(info),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogContext),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                ),
+              ),
             ),
         ],
       ),
@@ -747,33 +717,24 @@ class _DetailRow extends StatelessWidget {
   );
 }
 
-class _ResultValue extends StatelessWidget {
-  const _ResultValue(this.label, this.value);
-  final String label;
-  final String value;
+String _weatherExplanation(Object? condition, Map snapshot) {
+  String effect(String subject, Object? factor, String neutral) {
+    if (factor is! num || !factor.isFinite || factor <= 0) {
+      return 'The ${subject.toLowerCase()} adjustment was not recorded.';
+    }
+    if (factor == 1) return neutral;
+    final magnitude = _percentage(
+      (factor - 1).abs() * 100,
+    ).replaceFirst('+', '');
+    return '$subject ${factor < 1 ? 'reduced' : 'increased'} simulated demand by $magnitude.';
+  }
 
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(color: BakeryColors.secondary),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          value,
-          style: Theme.of(
-            context,
-          ).textTheme.titleMedium?.copyWith(color: BakeryColors.text),
-        ),
-      ],
-    ),
-  );
+  final weather = condition == null ? 'Weather' : _weatherName(condition);
+  final calendar = snapshot['holiday'] == false
+      ? 'The non-holiday setting'
+      : 'The calendar setting';
+  return "${effect(weather, snapshot['weatherFactor'], 'Weather left simulated demand unchanged.')} "
+      "${effect(calendar, snapshot['holidayFactor'], 'No KL public holiday adjustment was applied.')}";
 }
 
 String _known(Object? value) => value == null || value.toString().trim().isEmpty

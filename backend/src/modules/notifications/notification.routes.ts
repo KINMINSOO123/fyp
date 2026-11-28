@@ -19,6 +19,7 @@ notificationRouter.get("/:notificationId/deliveries", notification.deliveries);
 preferenceRouter.get("/", notification.preferences);
 preferenceRouter.patch("/", notification.savePreference);
 tokenRouter.post("/", notification.registerToken);
+tokenRouter.patch("/:tokenId", notification.updateToken);
 tokenRouter.delete("/:tokenId", notification.deactivateToken);
 pendingRouter.get("/", pending.get);
 inventoryAlertRouter.post("/scan-alerts", requireRole("SYSTEM_ADMINISTRATOR"),

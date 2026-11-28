@@ -4,7 +4,7 @@ import { RecommendationService } from "./recommendation.service.js";
 
 export class RecommendationController {
   constructor(private readonly service: Pick<RecommendationService,
-    "getPlan" | "confirm"> = new RecommendationService()) {}
+    "getPlan" | "confirm" | "confirmBulk"> = new RecommendationService()) {}
 
   getPlan: RequestHandler = async (req, res): Promise<void> => {
     if (!req.auth) throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
@@ -16,5 +16,11 @@ export class RecommendationController {
   confirm: RequestHandler = async (req, res): Promise<void> => {
     if (!req.auth) throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
     res.json({ data: await this.service.confirm(req.auth.userId, req.body) });
+  };
+
+  confirmBulk: RequestHandler = async (req, res): Promise<void> => {
+    if (!req.auth) throw new AppError(401, "UNAUTHENTICATED", "Please sign in to continue.");
+    await this.service.confirmBulk(req.auth.userId, req.body);
+    res.json({ data: { confirmed: true } });
   };
 }

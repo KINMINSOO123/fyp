@@ -5,6 +5,10 @@ import '../domain/report_models.dart';
 import '../domain/prediction_accuracy.dart';
 
 abstract interface class ReportGateway {
+  Future<List<DisposalEvidenceRecord>> getDisposalEvidence(
+    ReportFilters filters,
+    String reason,
+  );
   Future<BakeryReport> get(Map<String, String> filters);
   Future<List<ReportCategory>> categories();
   Future<DailyRecordsPage> getDailyRecords(
@@ -25,6 +29,29 @@ class ReportService implements ReportGateway {
     path: path,
     queryParameters: filters.isEmpty ? null : filters,
   ).toString();
+
+  @override
+  Future<List<DisposalEvidenceRecord>> getDisposalEvidence(
+    ReportFilters filters,
+    String reason,
+  ) async {
+    final data = (await _apiClient.getJson(
+      _path('/api/reports/disposal-evidence', {
+        'period': 'CUSTOM',
+        'fromDate': filters.fromDate,
+        'toDate': filters.toDate,
+        'breadCategoryId': ?filters.breadCategoryId,
+        'reason': reason,
+      }),
+    ))['data'];
+    if (data is! List || data.any((row) => row is! Map<String, dynamic>)) {
+      throw const FormatException('Invalid disposal evidence.');
+    }
+    return [
+      for (final row in data)
+        DisposalEvidenceRecord.fromJson(row as Map<String, dynamic>),
+    ];
+  }
 
   @override
   Future<BakeryReport> get(Map<String, String> filters) async {

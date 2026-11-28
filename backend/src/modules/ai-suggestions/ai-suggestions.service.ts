@@ -1,6 +1,7 @@
 import { AppError } from "../../shared/AppError.js";
 import type { AiSuggestionsRepo, CatalogueContext } from "./ai-suggestions.repo.js";
 import { GeminiClient } from "./gemini.client.js";
+import { validateCategoryPhoto } from "../inventory/category-photo.js";
 
 type Repo = Pick<AiSuggestionsRepo, "loadContext">;
 type Generator = Pick<GeminiClient, "generate">;
@@ -72,7 +73,7 @@ export function validateDrafts(raw: unknown): DraftSuggestion[] {
   });
 }
 
-function promptFor(description: string, context: CatalogueContext): string {
+function promptFor(description: string, context: CatalogueContext, hasPhoto: boolean): string {
   const categories = context.categories.map((category) => ({
     name: category.name,
     ...(category.description ? { description: category.description.slice(0, 100) } : {}),
@@ -83,6 +84,7 @@ function promptFor(description: string, context: CatalogueContext): string {
     [ingredient.name, ingredient.availableGrams]);
   return `Suggest 1 to 3 distinct bread categories for this bakery. ` +
     `Request: ${JSON.stringify(description)}. ` +
+    (hasPhoto ? "Use the photo as a visual reference for the bread. Ingredients, fillings, and quantities cannot be confirmed from appearance. Suggest a plausible recipe for the administrator to check. " : "") +
     `Use the catalogue as context, but create new bread names. ` +
     `Give short descriptions and reasons. Every draft recipe quantity must be grams per ONE bread. ` +
     `You may suggest a new ingredient; do not pretend it is in stock. ` +
@@ -101,20 +103,27 @@ export class AiSuggestionsService {
   }
 
   async generate(input: unknown) {
-    if (!record(input) || !exactKeys(input, ["description"])) {
+    if (!record(input) || Object.keys(input).some((key) =>
+      key !== "description" && key !== "photoJpeg")) {
       throw new AppError(400, "VALIDATION_ERROR",
-        "Enter only a bread description.");
+        "Send a bread description, a photo, or both.");
     }
-    const description = text(input.description, 500);
-    if (!description || description.length < 10) {
+    const photo = Object.hasOwn(input, "photoJpeg")
+      ? validateCategoryPhoto(input.photoJpeg) : undefined;
+    const rawDescription = input.description ?? "";
+    if (typeof rawDescription !== "string" || rawDescription.trim().length > 500) {
+      throw new AppError(400, "VALIDATION_ERROR", "Use up to 500 characters for your notes.");
+    }
+    const description = rawDescription.trim();
+    if (!photo && description.length < 10) {
       throw new AppError(400, "VALIDATION_ERROR",
-        "Describe the bread in 10 to 500 characters.");
+        "Add a bread photo or describe the bread in at least 10 characters.");
     }
     const context = await (await this.repo()).loadContext();
     const ingredientsByName = new Map(context.ingredients.map((ingredient) =>
       [key(ingredient.name), ingredient]));
     const drafts = validateDrafts(await this.generator.generate(
-      promptFor(description, context)));
+      promptFor(description, context, photo !== undefined), photo));
     return { suggestions: drafts.map((draft) => ({
       ...draft,
       recipe: draft.recipe.map((item) => {

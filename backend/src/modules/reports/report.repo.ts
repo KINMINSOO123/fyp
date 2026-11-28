@@ -119,6 +119,65 @@ function rowOf(row: Record<string, unknown>): StoredReportRow {
 }
 
 export class ReportRepo {
+  async homeStockSummary(today: string, through: string) {
+    const [ingredients, stock, batches] = await Promise.all([
+      supabaseAdmin.from("ingredients").select("id,reorder_threshold").eq("is_active", true),
+      supabaseAdmin.from("inventory").select("ingredient_id,quantity_grams"),
+      supabaseAdmin.from("inventory_batches")
+        .select("ingredients!inner(is_active)", { count: "exact", head: true })
+        .eq("ingredients.is_active", true).eq("status", "ACTIVE")
+        .gt("remaining_quantity_grams", 0).lte("received_date", today)
+        .gte("expiry_date", today).lte("expiry_date", through),
+    ]);
+    if (ingredients.error || !ingredients.data || stock.error || !stock.data ||
+        batches.error || batches.count == null) {
+      throw new AppError(503, "HOME_STOCK_UNAVAILABLE", "Unable to load stock summaries.");
+    }
+    const quantities = new Map(stock.data.map(row => [row.ingredient_id, Number(row.quantity_grams)]));
+    return {
+      lowStock: ingredients.data.filter(row =>
+        (quantities.get(row.id) ?? 0) < Number(row.reorder_threshold)).length,
+      expiringBatches: batches.count,
+    };
+  }
+
+  async homeHistory(today: string, from: string) {
+    const { count, error } = await supabaseAdmin.from("bread_categories")
+      .select("id", { count: "exact", head: true }).eq("is_active", true);
+    if (error || count === null) {
+      throw new AppError(503, "HOME_HISTORY_UNAVAILABLE", "Unable to load active category count.");
+    }
+    if (count === 0) return [];
+    const days = new Map<string, { date: string; predicted: number; sold: number; count: number }>();
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error: pageError } = await supabaseAdmin.from("report_result_summary")
+        .select("result_date,predicted_units_sold,units_sold")
+        .eq("forecast_horizon", "NEXT_DAY")
+        .gte("result_date", from).lte("result_date", today)
+        .order("result_date", { ascending: false }).order("daily_result_id")
+        .range(offset, offset + pageSize - 1);
+      if (pageError || !data) {
+        throw new AppError(503, "HOME_HISTORY_UNAVAILABLE", "Unable to load chart history.");
+      }
+      for (const row of data) {
+        const day = days.get(row.result_date) ?? { date: row.result_date, predicted: 0, sold: 0, count: 0 };
+        day.predicted += whole(row.predicted_units_sold, "prediction");
+        day.sold += whole(row.units_sold, "sold units");
+        day.count++;
+        days.set(day.date, day);
+      }
+      // A date split across pages must finish before its count can be trusted.
+      const lastDate = data.at(-1)?.result_date;
+      const complete = [...days.values()].filter(day => day.count === count &&
+        (data.length < pageSize || day.date !== lastDate));
+      if (complete.length >= 12 || data.length < pageSize) {
+        return complete.slice(0, 12).reverse().map(({ date, predicted, sold }) =>
+          ({ date, predicted, sold }));
+      }
+    }
+  }
+
   async accuracyRows(fromDate: string | null, toDate: string,
     breadCategoryId: string | null): Promise<AccuracyRow[]> {
     const rows: AccuracyRow[] = [];
@@ -289,6 +348,32 @@ export class ReportRepo {
     return data.map((row: { reason_code: string; quantity: number }) => ({
       reasonCode: row.reason_code, quantity: Number(row.quantity),
     }));
+  }
+
+  async disposalEvidence(fromDate: string, toDate: string,
+    categoryId: string | null, reason: "DAMAGED" | "EXPIRED") {
+    const records = [];
+    const pageSize = 500;
+    for (let start = 0; ; start += pageSize) {
+      let query = supabaseAdmin.from("waste_records")
+        .select("id,waste_date,quantity,notes,result:daily_results!inner(result_date,bread_category_id,category:bread_categories!inner(name))")
+        .eq("reason_code", reason)
+        .gte("result.result_date", fromDate).lte("result.result_date", toDate);
+      if (categoryId) query = query.eq("result.bread_category_id", categoryId);
+      const { data, error } = await query.order("waste_date", { ascending: false })
+        .order("id").range(start, start + pageSize - 1);
+      if (error || !data) throw new AppError(503, "DISPOSAL_EVIDENCE_UNAVAILABLE",
+        "Couldn’t load disposal evidence.");
+      for (const row of data) {
+        const result = Array.isArray(row.result) ? row.result[0] : row.result;
+        const category = Array.isArray(result?.category) ? result.category[0] : result?.category;
+        if (!result || !category) throw new AppError(503, "DISPOSAL_EVIDENCE_UNAVAILABLE",
+          "A disposal record is missing its linked bread category.");
+        records.push({ id: row.id, resultDate: result.result_date, disposalDate: row.waste_date,
+          categoryName: category.name, quantity: whole(row.quantity, "disposal quantity"), notes: row.notes });
+      }
+      if (data.length < pageSize) return records;
+    }
   }
   async categories(): Promise<Array<{ id: string; name: string; isActive: boolean }>> {
     const { data, error } = await supabaseAdmin.from("bread_categories")

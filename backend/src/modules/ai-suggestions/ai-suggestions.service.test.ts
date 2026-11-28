@@ -46,7 +46,25 @@ test("invalid request fields never call Gemini", async () => {
     await assert.rejects(service.generate(input), (error) =>
       error instanceof AppError && error.code === "VALIDATION_ERROR");
   }
+  await assert.rejects(service.generate({ photoJpeg: "invalid" }), (error) =>
+    error instanceof AppError && error.code === "INVALID_CATEGORY_PHOTO");
   assert.equal(called, 0);
+});
+
+test("photo-only and photo with notes pass one image per provider call", async () => {
+  const photoJpeg = Buffer.from([
+    255, 216, 255, 192, 0, 11, 8, 2, 0, 2, 0, 1, 1, 17, 0, 255, 217,
+  ]).toString("base64");
+  const calls: Array<[string, string | undefined]> = [];
+  const service = new AiSuggestionsService(
+    { async loadContext() { return context; } },
+    { async generate(prompt, photo) { calls.push([prompt, photo]); return draft; } },
+  );
+  await service.generate({ photoJpeg });
+  await service.generate({ description: "Less sweet", photoJpeg });
+  assert.deepEqual(calls.map(([, photo]) => photo), [photoJpeg, photoJpeg]);
+  assert.match(calls[0]![0], /cannot be confirmed from appearance/);
+  assert.match(calls[1]![0], /Less sweet/);
 });
 
 test("invalid provider recipes are rejected before display", () => {

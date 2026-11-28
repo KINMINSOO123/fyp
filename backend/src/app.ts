@@ -76,7 +76,12 @@ app.use("/api/admin/service-status", authenticate,
   requireRole("SYSTEM_ADMINISTRATOR"), serviceStatusRouter);
 app.use("/api/admin/charity-partners", authenticate,
   requireRole("SYSTEM_ADMINISTRATOR"), charityAdminRouter);
-app.use("/api", authenticate, requireRole("BAKERY_MANAGER"), recommendationRouter);
+app.use(
+  ["/api/recommendations", "/api/production-decisions"],
+  authenticate,
+  requireRole("BAKERY_MANAGER"),
+);
+app.use("/api", recommendationRouter);
 
 app.use((_req, _res, next) => {
   next(new AppError(404, "NOT_FOUND", "This endpoint does not exist."));

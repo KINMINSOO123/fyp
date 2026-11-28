@@ -31,6 +31,10 @@ export class NotificationController {
     res.status(201).json({ data: await this.service.registerToken(
       this.user(req), req.body) });
   };
+  updateToken: RequestHandler = async (req, res) => {
+    res.json({ data: await this.service.registerToken(
+      this.user(req), req.body, req.params.tokenId as string) });
+  };
   deactivateToken: RequestHandler = async (req, res) => {
     await this.service.deactivateToken(this.user(req),
       req.params.tokenId as string);
