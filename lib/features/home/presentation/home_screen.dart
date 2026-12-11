@@ -57,8 +57,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<RemoteMessage>? _foregroundPush;
   StreamSubscription<RemoteMessage>? _openedPush;
   final _openedNotificationIds = <String>{};
-  final _shownDonationPushIds = <String>{};
-  static const _donationBridge = MethodChannel(
+  final _shownForegroundPushIds = <String>{};
+  static const _notificationBridge = MethodChannel(
     'smart_bakery/donation_notifications',
   );
   bool get _android =>
@@ -76,9 +76,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(_openNotifications(notificationId: id));
   }
 
-  Future<void> _openLocalDonation() async {
+  Future<void> _openLocalNotification() async {
     try {
-      final data = await _donationBridge.invokeMapMethod<String, dynamic>(
+      final data = await _notificationBridge.invokeMapMethod<String, dynamic>(
         'takeOpened',
       );
       if (data != null) _openPushData(data);
@@ -87,18 +87,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _showForegroundDonation(RemoteMessage message, String id) async {
-    if (!_android ||
-        message.data['notificationType'] != 'DONATION_STATUS' ||
-        !_shownDonationPushIds.add(id)) {
+  Future<void> _showForegroundPush(RemoteMessage message, String id) async {
+    final notification = message.notification;
+    if (!_android || notification == null || !_shownForegroundPushIds.add(id)) {
       return;
     }
     try {
-      await _donationBridge.invokeMethod<void>('show', {
+      await _notificationBridge.invokeMethod<void>('show', {
         'notificationId': id,
         'recipientUserId': widget.profile.userId,
-        'title': message.notification?.title,
-        'body': message.notification?.body,
+        'notificationType': message.data['notificationType'],
+        'title': notification.title,
+        'body': notification.body,
       });
     } catch (_) {
       // Realtime and the foreground banner still work.
@@ -114,35 +114,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  bool _notificationBannerOpen = false;
+
   void _showNotificationBanner(List<Map<String, dynamic>> records) {
-    if (!mounted ||
+    if (_notificationBannerOpen ||
+        !mounted ||
         widget.sessionController.status != SessionStatus.authenticated) {
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          records.length == 1
-              ? 'New notification'
-              : '${records.length} new notifications',
-        ),
-        duration: const Duration(seconds: 3),
-        persist: MediaQuery.accessibleNavigationOf(context),
-        action: SnackBarAction(
-          label: 'View',
-          onPressed: () {
-            if (!mounted ||
-                widget.sessionController.status !=
-                    SessionStatus.authenticated) {
-              return;
-            }
-            _openNotifications(
-              notificationId: records.singleOrNull?['id'] as String?,
-            );
-          },
-        ),
-      ),
-    );
+    final accessible = MediaQuery.accessibleNavigationOf(context);
+    _notificationBannerOpen = true;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(
+          SnackBar(
+            content: Text(
+              records.length == 1
+                  ? 'New notification'
+                  : '${records.length} new notifications',
+            ),
+            duration: const Duration(seconds: 2),
+            persist: accessible,
+            showCloseIcon: accessible,
+            action: SnackBarAction(
+              label: 'View',
+              onPressed: () {
+                if (!mounted ||
+                    widget.sessionController.status !=
+                        SessionStatus.authenticated) {
+                  return;
+                }
+                _openNotifications(
+                  notificationId: records.singleOrNull?['id'] as String?,
+                );
+              },
+            ),
+          ),
+        )
+        .closed
+        .then((_) => _notificationBannerOpen = false);
   }
 
   final PosSimulationService _dateService = PosSimulationService();
@@ -340,19 +349,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final id = pushNotificationId(message.data, widget.profile.userId);
         if (_signedIn && id != null) {
           _notificationBurst.add({'id': id});
-          unawaited(_showForegroundDonation(message, id));
+          unawaited(_showForegroundPush(message, id));
         }
       });
       _openedPush = FirebaseMessaging.onMessageOpenedApp.listen(_openPush);
       if (_android) {
-        _donationBridge.setMethodCallHandler((call) async {
-          if (call.method == 'notificationOpened') await _openLocalDonation();
+        _notificationBridge.setMethodCallHandler((call) async {
+          if (call.method == 'notificationOpened') {
+            await _openLocalNotification();
+          }
         });
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_signedIn) {
           unawaited(_openInitialPush());
-          if (_android) unawaited(_openLocalDonation());
+          if (_android) unawaited(_openLocalNotification());
         }
       });
     }
@@ -519,7 +530,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     _notificationBurst.dispose();
     if (_android && _openedPush != null) {
-      _donationBridge.setMethodCallHandler(null);
+      _notificationBridge.setMethodCallHandler(null);
     }
     unawaited(_foregroundPush?.cancel());
     unawaited(_openedPush?.cancel());

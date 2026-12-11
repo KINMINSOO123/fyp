@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { analyzeHistoricalScope, type HistoricalRows } from
+import { analyzeHistoricalScope, boundedReplayRange, previewBoundedContinue, type HistoricalRows } from
   "./historical-replay.preflight.js";
 
 function base(): HistoricalRows {
@@ -43,6 +43,29 @@ test("preflight blocks an earlier gap before a later completed date", () => {
   const preview = analyzeHistoricalScope(rows, "2026-06-03");
   assert.equal(preview.canContinue, false);
   assert.match(preview.conflicts.join(" "), /completed historical day follows/);
+});
+
+test("bounded continue can append 29–30 November without filling the 27 November gap", () => {
+  const rows = base();
+  complete(rows, "2026-11-28");
+  const range = boundedReplayRange("2026-11-29", "2026-11-30");
+  assert.equal(analyzeHistoricalScope(rows, "2026-11-30").canContinue, false);
+  assert.deepEqual(previewBoundedContinue(rows, range, "2026-11-30"), {
+    firstDate: "2026-11-29", lastDate: "2026-11-30",
+    requestedDates: ["2026-11-29", "2026-11-30"],
+    conflicts: [], canContinue: true, canFullRerun: false,
+  });
+  assert.throws(() => previewBoundedContinue(rows, range, "2026-11-29"), /bakery date/);
+  complete(rows, "2026-12-01");
+  assert.equal(previewBoundedContinue(rows, range, "2026-12-01").canContinue, false);
+});
+
+test("bounded continue rejects an existing prediction and invalid range", () => {
+  const rows = base();
+  rows.predictions.push({ id: "existing", target_date: "2026-11-29", context_snapshot: null });
+  const range = boundedReplayRange("2026-11-29", "2026-11-30");
+  assert.equal(previewBoundedContinue(rows, range, "2026-11-30").canContinue, false);
+  assert.throws(() => boundedReplayRange("2026-11-30", "2026-11-29"), /Bounded continue/);
 });
 
 test("preflight blocks outside stock use and counts existing allocations", () => {

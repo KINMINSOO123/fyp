@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/network/api_exception.dart';
@@ -558,20 +560,25 @@ class NotificationPreferencesScreen extends StatefulWidget {
 }
 
 class _NotificationPreferencesScreenState
-    extends State<NotificationPreferencesScreen> {
+    extends State<NotificationPreferencesScreen>
+    with WidgetsBindingObserver {
   final _service = NotificationService();
   List<NotificationPreference>? _preferences;
   String? _error;
   bool _saving = false;
+  bool _waitingForSettings = false;
+  PushRegistrationStatus? _pushStatus;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _service.close();
     super.dispose();
   }
@@ -580,12 +587,56 @@ class _NotificationPreferencesScreenState
     try {
       final value = await _service.preferences();
       if (mounted) setState(() => _preferences = value);
+      if (mounted && value.any((preference) => preference.pushEnabled)) {
+        await _syncPush(value);
+      }
     } catch (error) {
       if (mounted) {
         setState(
           () => _error = error is ApiException
               ? error.message
               : 'Unable to load preferences.',
+        );
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _waitingForSettings) {
+      _waitingForSettings = false;
+      if (_preferences case final preferences?) _syncPush(preferences);
+    }
+  }
+
+  Future<void> _syncPush(
+    List<NotificationPreference> preferences, {
+    bool requestPermission = false,
+  }) async {
+    PushRegistrationStatus status;
+    try {
+      status = await PushRegistrationManager.instance.updatePreferences(
+        preferences,
+        requestPermission: requestPermission,
+      );
+    } catch (_) {
+      status = PushRegistrationStatus.unavailable;
+    }
+    if (mounted) setState(() => _pushStatus = status);
+  }
+
+  Future<void> _openNotificationSettings() async {
+    _waitingForSettings = true;
+    try {
+      await const MethodChannel(
+        'smart_bakery/donation_notifications',
+      ).invokeMethod<void>('openNotificationSettings');
+    } catch (_) {
+      _waitingForSettings = false;
+      if (mounted) {
+        setState(
+          () => _error =
+              'Open Android Settings and allow notifications for Smart Bakery.',
         );
       }
     }
@@ -618,8 +669,8 @@ class _NotificationPreferencesScreenState
       if (mounted && preferences != null) {
         setState(() => _preferences = preferences);
       }
-      if (preferences != null) {
-        await PushRegistrationManager.instance.updatePreferences(preferences);
+      if (preferences != null && push != null) {
+        await _syncPush(preferences, requestPermission: push);
       }
     } catch (error) {
       if (mounted) {
@@ -651,6 +702,29 @@ class _NotificationPreferencesScreenState
               _error!,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
+          if (_pushStatus == PushRegistrationStatus.permissionRequired) ...[
+            const Text(
+              'Push is enabled in Smart Bakery. Allow notifications in your phone settings to receive alerts.',
+            ),
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+              TextButton(
+                onPressed: _openNotificationSettings,
+                child: const Text('Open Android notification settings'),
+              ),
+          ],
+          if (_pushStatus == PushRegistrationStatus.unavailable &&
+              (_preferences?.any((preference) => preference.pushEnabled) ??
+                  false)) ...[
+            const Text(
+              'Push preferences are saved. This device could not register for alerts.',
+            ),
+            TextButton(
+              onPressed: _saving
+                  ? null
+                  : () => _syncPush(_preferences!, requestPermission: true),
+              child: const Text('Retry push setup'),
+            ),
+          ],
           for (final pref in _preferences ?? <NotificationPreference>[])
             Card(
               child: Column(

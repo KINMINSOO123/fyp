@@ -22,7 +22,10 @@ export class FcmPushAdapter {
       token,
       notification: { title, body },
       data: { notificationId, recipientUserId, ...(notificationType ? { notificationType } : {}) },
-      android: { notification: { tag: notificationId, visibility: "private" } },
+      android: { notification: {
+        channelId: notificationType === "DONATION_STATUS" ? "bakery_donations" : "bakery_alerts",
+        tag: notificationId, visibility: "private",
+      } },
     };
 
     let provider: Pick<Messaging, "send">;

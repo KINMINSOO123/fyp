@@ -2,6 +2,44 @@ import { isCalendarDate } from "../prediction/history-selection.service.js";
 import { replayDates } from "./synthetic-replay.core.js";
 
 export const HISTORICAL_FIRST_DATE = "2026-06-01";
+export type BoundedReplayRange = { from: string; through: string };
+
+export function boundedReplayRange(from: string, through: string): BoundedReplayRange {
+  if (!isCalendarDate(from) || !isCalendarDate(through) ||
+      from <= HISTORICAL_FIRST_DATE || through < from) {
+    throw new Error("Bounded continue requires --from after 2026-06-01 and --through on or after --from.");
+  }
+  return { from, through };
+}
+
+export function previewBoundedContinue(rows: HistoricalRows, range: BoundedReplayRange,
+  bakeryYesterday: string) {
+  const { from, through } = range;
+  if (through > bakeryYesterday) throw new Error("Replay range must end before the current bakery date.");
+  const inRange = (date: string) => date >= from && date <= through;
+  const conflicts: string[] = [];
+  if (rows.categories.some(category => category.is_active &&
+      !isCalendarDate(category.historical_first_eligible_date ?? ""))) {
+    conflicts.push("An active category has no valid historical eligibility date.");
+  }
+  if (rows.results.some(row => row.result_date >= from) ||
+      rows.production.some(row => row.production_date >= from) ||
+      rows.movements.some(row => row.effective_date >= from && row.reason !== "RESTOCK") ||
+      rows.predictions.some(row => inRange(row.target_date)) ||
+      rows.decisions.some(row => inRange(row.target_date)) ||
+      rows.sales.some(row => inRange(row.sales_date))) {
+    conflicts.push("Bounded continue requires empty dates after completed operations and stock usage.");
+  }
+  const missingBaselines = rows.categories.filter(category => category.is_active &&
+    category.historical_first_eligible_date! <= through &&
+    !rows.baselines.some(baseline => baseline.bread_category_id === category.id))
+    .map(category => category.name);
+  if (missingBaselines.length) {
+    conflicts.push(`Missing stored simulation baseline: ${missingBaselines.join(", ")}.`);
+  }
+  return { firstDate: from, lastDate: through, requestedDates: replayDates(from, through),
+    conflicts, canContinue: conflicts.length === 0, canFullRerun: false };
+}
 export const HISTORICAL_METHODS = new Set([
   "SYNTHETIC_HISTORICAL_REPLAY_V1",
   "HISTORICAL_REPLAY_DEMAND_V2",

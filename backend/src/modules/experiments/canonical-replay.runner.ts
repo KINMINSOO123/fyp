@@ -230,12 +230,14 @@ export class CanonicalReplayRunner {
     }
   }
 
-  async start(mode: "CONTINUE" | "FULL_RERUN", backupSha256: string): Promise<Row> {
+  async start(mode: "CONTINUE" | "FULL_RERUN", backupSha256: string,
+    range?: { from: string; through: string }): Promise<Row> {
     this.verifyMaySeed();
     const adminId = actor(this.profiles, "SYSTEM_ADMINISTRATOR");
     const response = await supabaseAdmin.rpc("start_historical_replay_job", {
       p_actor_user_id: adminId, p_mode: mode,
       p_backup_sha256: backupSha256,
+      ...(range ? { p_from: range.from, p_through: range.through } : {}),
     });
     if (response.error || !response.data) {
       throw new Error(`Cannot start replay job: ${response.error?.message}`);

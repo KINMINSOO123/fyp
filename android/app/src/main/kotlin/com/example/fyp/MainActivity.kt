@@ -10,18 +10,24 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.embedding.android.FlutterActivity
 
 class MainActivity : FlutterActivity() {
     private val donationChannel = "bakery_donations"
-    private val donationAction = "com.example.fyp.OPEN_DONATION_NOTIFICATION"
+    private val bakeryAlertChannel = "bakery_alerts"
+    private val openAlertAction = "com.example.fyp.OPEN_NOTIFICATION"
+    private val legacyDonationAction = "com.example.fyp.OPEN_DONATION_NOTIFICATION"
     private var notificationBridge: MethodChannel? = null
 
-    private fun takeDonationIntent(): Map<String, String>? {
+    private fun isAlertIntent(intent: Intent): Boolean =
+        intent.action == openAlertAction || intent.action == legacyDonationAction
+
+    private fun takeAlertIntent(): Map<String, String>? {
         val source = intent ?: return null
-        if (source.action != donationAction) return null
+        if (!isAlertIntent(source)) return null
         val id = source.getStringExtra("notificationId") ?: return null
         val user = source.getStringExtra("recipientUserId") ?: return null
         source.action = null
@@ -30,7 +36,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == donationAction) {
+        if (isAlertIntent(intent)) {
             setIntent(intent)
             notificationBridge?.invokeMethod("notificationOpened", null)
         }
@@ -42,12 +48,25 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(NotificationChannel(
                 donationChannel, "Donation updates", NotificationManager.IMPORTANCE_HIGH))
+            manager.createNotificationChannel(NotificationChannel(
+                bakeryAlertChannel, "Bakery alerts", NotificationManager.IMPORTANCE_HIGH))
         }
         notificationBridge = MethodChannel(flutterEngine.dartExecutor.binaryMessenger,
             "smart_bakery/donation_notifications").apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "takeOpened" -> result.success(takeDonationIntent())
+                    "openNotificationSettings" -> {
+                        val settings = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        } else {
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName"))
+                        }
+                        startActivity(settings)
+                        result.success(null)
+                    }
+                    "takeOpened" -> result.success(takeAlertIntent())
                     "show" -> {
                         val id = call.argument<String>("notificationId")
                         val user = call.argument<String>("recipientUserId")
@@ -55,9 +74,14 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                             return@setMethodCallHandler
                         }
+                        val channel = if (call.argument<String>("notificationType") == "DONATION_STATUS") {
+                            donationChannel
+                        } else {
+                            bakeryAlertChannel
+                        }
                         val open = Intent(this@MainActivity, MainActivity::class.java)
-                            .setAction(donationAction)
-                            .setData(Uri.parse("smart-bakery-donation://alert/$id"))
+                            .setAction(openAlertAction)
+                            .setData(Uri.parse("smart-bakery-notification://alert/$id"))
                             .putExtra("notificationId", id)
                             .putExtra("recipientUserId", user)
                             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -65,11 +89,11 @@ class MainActivity : FlutterActivity() {
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                         @Suppress("DEPRECATION")
                         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                            Notification.Builder(this@MainActivity, donationChannel)
+                            Notification.Builder(this@MainActivity, channel)
                         else Notification.Builder(this@MainActivity).setPriority(Notification.PRIORITY_HIGH)
                             .setDefaults(Notification.DEFAULT_SOUND)
                         manager.notify(id, 0, builder.setSmallIcon(android.R.drawable.ic_dialog_info)
-                            .setContentTitle(call.argument<String>("title") ?: "Donation updated")
+                            .setContentTitle(call.argument<String>("title") ?: "Smart Bakery alert")
                             .setContentText(call.argument<String>("body") ?: "Tap to view the alert.")
                             .setVisibility(Notification.VISIBILITY_PRIVATE)
                             .setContentIntent(tap).setOnlyAlertOnce(true).setAutoCancel(true).build())

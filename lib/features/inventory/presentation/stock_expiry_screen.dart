@@ -367,7 +367,6 @@ class _StockExpiryScreenState extends State<StockExpiryScreen> {
               ],
             ),
           ),
-          const Icon(Icons.inventory_2_outlined, size: 18),
         ],
       ),
     );

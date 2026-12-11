@@ -4,9 +4,11 @@ import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { CanonicalReplayRunner } from
   "../modules/experiments/canonical-replay.runner.js";
+import { boundedReplayRange, type BoundedReplayRange } from
+  "../modules/experiments/historical-replay.preflight.js";
 
 function argumentsForRun(): { mode: "CONTINUE" | "FULL_RERUN";
-  manifest: string } {
+  manifest: string; range?: BoundedReplayRange } {
   const flags = process.argv.slice(2);
   const modeFlag = flags.indexOf("--mode");
   const backupFlag = flags.indexOf("--backup-manifest");
@@ -15,13 +17,21 @@ function argumentsForRun(): { mode: "CONTINUE" | "FULL_RERUN";
         .includes(flags[modeFlag + 1] ?? ""))) {
     throw new Error("Use --mode continue|full-rerun --backup-manifest <manifest.json>.");
   }
-  const known = new Set(["--mode", "--backup-manifest",
+  const fromIndex = flags.indexOf("--from");
+  const throughIndex = flags.indexOf("--through");
+  const known = new Set(["--mode", "--backup-manifest", "--from", "--through",
+    flags[fromIndex + 1], flags[throughIndex + 1],
     flags[modeFlag + 1], flags[backupFlag + 1]]);
   if (flags.some((item) => !known.has(item))) {
     throw new Error("Unknown replay argument.");
   }
-  return { mode: flags[modeFlag + 1] === "full-rerun" ?
-    "FULL_RERUN" : "CONTINUE", manifest: resolve(flags[backupFlag + 1]!) };
+  const mode = flags[modeFlag + 1] === "full-rerun" ? "FULL_RERUN" : "CONTINUE";
+  const bounded = fromIndex >= 0 || throughIndex >= 0;
+  if (bounded && (mode !== "CONTINUE" || fromIndex < 0 || throughIndex < 0)) {
+    throw new Error("Use --from and --through together with continue mode.");
+  }
+  return { mode, manifest: resolve(flags[backupFlag + 1]!),
+    range: bounded ? boundedReplayRange(flags[fromIndex + 1] ?? "", flags[throughIndex + 1] ?? "") : undefined };
 }
 
 async function verifyBackup(path: string): Promise<string> {
@@ -58,7 +68,7 @@ async function main(): Promise<void> {
   const backupSha256 = await verifyBackup(args.manifest);
   const runner = new CanonicalReplayRunner();
   await runner.load();
-  const job = await runner.start(args.mode, backupSha256);
+  const job = await runner.start(args.mode, backupSha256, args.range);
   process.stdout.write(`Replay ${job.run_key}: ${job.first_date} to ${job.cutoff_date}\n`);
   await runner.execute();
   process.stdout.write("Canonical replay completed.\n");

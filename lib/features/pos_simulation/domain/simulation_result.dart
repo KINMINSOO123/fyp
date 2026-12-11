@@ -57,13 +57,14 @@ class SimulationItem {
     final mode = json['predictionMode'];
     final method = json['simulationMethod'];
     final snapshot = json['simulationSnapshot'];
-    if ((method == 'PREDICTION_SCALED_V1' && snapshot != null) ||
-        ((method == 'INDEPENDENT_BASELINE_V2' ||
-                method == 'INDEPENDENT_CURRENT_WEATHER_V3') &&
-            snapshot is! Map<String, dynamic>) ||
-        (method != 'PREDICTION_SCALED_V1' &&
-            method != 'INDEPENDENT_BASELINE_V2' &&
-            method != 'INDEPENDENT_CURRENT_WEATHER_V3')) {
+    final validMethod = switch (method) {
+      'PREDICTION_SCALED_V1' => snapshot == null,
+      'INDEPENDENT_BASELINE_V2' ||
+      'INDEPENDENT_CURRENT_WEATHER_V3' ||
+      'SYNTHETIC_HISTORICAL_REPLAY_V1' => snapshot is Map<String, dynamic>,
+      _ => false,
+    };
+    if (!validMethod) {
       throw const FormatException('Invalid simulation method.');
     }
     final confidence = json['confidence'];

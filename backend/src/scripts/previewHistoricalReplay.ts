@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "../config/supabase.js";
 import {
-  analyzeHistoricalScope, type HistoricalRows,
+  analyzeHistoricalScope, boundedReplayRange, previewBoundedContinue, type HistoricalRows,
 } from "../modules/experiments/historical-replay.preflight.js";
 
 type DatabaseRow = Record<string, any>;
@@ -40,11 +40,12 @@ function yesterday(timezone: string): string {
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  if (args.length !== 0 && (args.length !== 1 ||
-      args[0] !== "--full-rerun")) {
+  const fullRerun = args.length === 1 && args[0] === "--full-rerun";
+  const bounded = args.length === 4 && args[0] === "--from" && args[2] === "--through";
+  if (args.length !== 0 && !fullRerun && !bounded) {
     throw new Error("Usage: node --env-file=.env " +
       "dist/scripts/previewHistoricalReplay.js " +
-      "[--full-rerun]");
+      "[--full-rerun | --from YYYY-MM-DD --through YYYY-MM-DD]");
   }
   const tables = ["bakery_settings", "bread_categories", "simulation_baselines",
     "daily_sales_records", "daily_predictions", "production_decisions",
@@ -73,8 +74,9 @@ async function main(): Promise<void> {
     donations: byName.donations as HistoricalRows["donations"],
     waste: byName.waste_records as HistoricalRows["waste"],
   };
-  const preview = analyzeHistoricalScope(rows, cutoff,
-    args[0] === "--full-rerun");
+  const preview = bounded
+    ? previewBoundedContinue(rows, boundedReplayRange(args[1]!, args[3]!), cutoff)
+    : analyzeHistoricalScope(rows, cutoff, fullRerun);
   console.log(JSON.stringify({ bakeryTimezone: bakery.timezone,
     ...preview,
     executionAvailable: true,

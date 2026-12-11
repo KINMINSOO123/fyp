@@ -87,3 +87,20 @@ test("T-POS-WEATHER-04 [FR-POS-02]: V3 snapshot keeps observation separate from 
       currentWeather: { ...currentWeather, provider: "FORECAST" } } }, date),
   /weather snapshot/);
 });
+
+test("stored historical POS results reconcile on 29 and 30 November", () => {
+  for (const replayDate of ["2026-11-29", "2026-11-30"]) {
+    const method = "SYNTHETIC_HISTORICAL_REPLAY_V1";
+    const historical: SimulationItem = {
+      ...item(15, 18), simulationMethod: method,
+      simulationSnapshot: { ...snapshot, method,
+        seed: scenarioSeed(replayDate, categoryId, 1),
+        historicalReplay: { runKey: "historical-fixture", forecastCondition: "CLEAR",
+          simulationCondition: "RAIN", forecastError: true } },
+    };
+    validateSimulationItem(historical, replayDate);
+    assert.throws(() => validateSimulationItem({
+      ...historical, simulationSnapshot: { ...historical.simulationSnapshot, generatedDemand: 21 },
+    }, replayDate), /does not reconcile/);
+  }
+});

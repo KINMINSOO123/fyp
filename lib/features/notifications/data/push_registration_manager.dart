@@ -8,6 +8,8 @@ import '../../../core/network/api_exception.dart';
 import '../domain/notification_models.dart';
 import 'notification_service.dart';
 
+enum PushRegistrationStatus { ready, disabled, permissionRequired, unavailable }
+
 class PushRegistrationManager {
   PushRegistrationManager._();
   static final instance = PushRegistrationManager._();
@@ -17,6 +19,7 @@ class PushRegistrationManager {
   String? _registrationId;
   String? _registeredToken;
   int _generation = 0;
+  Future<PushRegistrationStatus>? _interactiveUpdate;
   Future<void> _deviceOperation = Future.value();
   late final NotificationService _service = NotificationService();
   final _storage = SharedPreferencesAsync();
@@ -31,7 +34,17 @@ class PushRegistrationManager {
   }
 
   Future<void> start(String userId) async {
-    if (!available || (_userId == userId && _registeredToken != null)) return;
+    if (!available) return;
+    if (_userId == userId && _interactiveUpdate != null) return;
+    if (_userId == userId && _registeredToken != null) {
+      try {
+        final settings = await FirebaseMessaging.instance
+            .getNotificationSettings();
+        if (_userId != userId || _allowed(settings.authorizationStatus)) return;
+      } catch (_) {
+        return;
+      }
+    }
     if (_userId != null && _userId != userId) await stop();
     _userId = userId;
     final generation = ++_generation;
@@ -54,27 +67,50 @@ class PushRegistrationManager {
     }
   }
 
-  Future<void> updatePreferences(
+  bool _allowed(AuthorizationStatus status) =>
+      status == AuthorizationStatus.authorized ||
+      status == AuthorizationStatus.provisional;
+
+  Future<PushRegistrationStatus> updatePreferences(
+    List<NotificationPreference> preferences, {
+    bool requestPermission = false,
+  }) async {
+    if (_interactiveUpdate case final pending?) return pending;
+    if (!requestPermission) return _updatePreferences(preferences, false);
+    final pending = _updatePreferences(preferences, true);
+    _interactiveUpdate = pending;
+    try {
+      return await pending;
+    } finally {
+      _interactiveUpdate = null;
+    }
+  }
+
+  Future<PushRegistrationStatus> _updatePreferences(
     List<NotificationPreference> preferences,
+    bool requestPermission,
   ) async {
-    if (!available || _userId == null) return;
+    if (!available || _userId == null) {
+      return PushRegistrationStatus.unavailable;
+    }
     final generation = ++_generation;
     final userId = _userId!;
     final previousSubscription = _refreshSubscription;
     _refreshSubscription = null;
     await previousSubscription?.cancel();
-    if (_generation != generation) return;
+    if (_generation != generation) return PushRegistrationStatus.unavailable;
     if (!preferences.any((preference) => preference.pushEnabled)) {
       await _serialize(() => _revoke(userId));
-      return;
+      return PushRegistrationStatus.disabled;
     }
     final messaging = FirebaseMessaging.instance;
-    final permission = await messaging.requestPermission();
-    if (_generation != generation) return;
-    if (permission.authorizationStatus != AuthorizationStatus.authorized &&
-        permission.authorizationStatus != AuthorizationStatus.provisional) {
+    final permission = requestPermission
+        ? await messaging.requestPermission()
+        : await messaging.getNotificationSettings();
+    if (_generation != generation) return PushRegistrationStatus.unavailable;
+    if (!_allowed(permission.authorizationStatus)) {
       await _serialize(() => _revoke(userId));
-      return;
+      return PushRegistrationStatus.permissionRequired;
     }
 
     _refreshSubscription = messaging.onTokenRefresh.listen((token) async {
@@ -86,6 +122,9 @@ class PushRegistrationManager {
       }
     });
     await _register(messaging, await messaging.getToken(), generation);
+    return _generation == generation && _registeredToken != null
+        ? PushRegistrationStatus.ready
+        : PushRegistrationStatus.unavailable;
   }
 
   Future<void> _register(

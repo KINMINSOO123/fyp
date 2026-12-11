@@ -13,7 +13,7 @@ export interface SimulationItem {
   predictedUnitsSold: number;
   simulatedDemand: number;
   simulationMethod: "PREDICTION_SCALED_V1" | "INDEPENDENT_BASELINE_V2" |
-    "INDEPENDENT_CURRENT_WEATHER_V3";
+    "INDEPENDENT_CURRENT_WEATHER_V3" | "SYNTHETIC_HISTORICAL_REPLAY_V1";
   simulationSnapshot: Record<string, unknown> | null;
   predictionMode: "MODEL" | "COLD_START";
   confidence: number | null;

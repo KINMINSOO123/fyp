@@ -74,7 +74,8 @@ export function validateSimulationItem(item: SimulationItem,
     }
     return;
   }
-  if (!["INDEPENDENT_BASELINE_V2", "INDEPENDENT_CURRENT_WEATHER_V3"]
+  if (!["INDEPENDENT_BASELINE_V2", "INDEPENDENT_CURRENT_WEATHER_V3",
+    "SYNTHETIC_HISTORICAL_REPLAY_V1"]
     .includes(item.simulationMethod) ||
       !item.simulationSnapshot) {
     throw new Error("Invalid simulation method or snapshot.");
